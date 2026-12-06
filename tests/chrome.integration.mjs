@@ -217,9 +217,9 @@ test("automatic submission preserves an unfinished draft, focus and caret", asyn
   assert.deepEqual(await sent(), ["Queued"]);
   assert.equal(await page("document.querySelector('#prompt-textarea').textContent"), "");
 });
-const waitForCount = async count => {
+const waitForCount = async (count, timeout) => {
   try {
-    return await until(async () => (await sent()).length === count, "Timed out waiting for a send");
+    return await until(async () => (await sent()).length === count, "Timed out waiting for a send", timeout);
   } catch (error) {
     const composer = await page('({text:document.querySelector("#prompt-textarea")?.innerText, html:document.querySelector("#prompt-textarea")?.innerHTML})');
     throw new Error(error.message + ". Queue status: " + await status() + ". Composer: " + JSON.stringify(composer));
@@ -530,11 +530,14 @@ test("alternate history outside the first main supports automatic follow-ups", a
   assert.deepEqual(await sent(), ["First prompt", "Second prompt"]);
 });
 
-async function chooseUnknownEditor() {
+async function chooseUnknownEditor({ single = false, receipt = null } = {}) {
   await openChat("/c/unknown");
+  await page("fixture.receipt = " + JSON.stringify(receipt));
   await add("First prompt");
   await add("Second prompt");
-  await click("#start");
+  const action = single ? "#sendOnce" : "#start";
+  await waitForAction(action);
+  await click(action);
   await waitForChooser();
   await click("#choose");
   const point = await page(`(() => {
@@ -556,29 +559,22 @@ async function waitForAction(selector, timeout = 8000) {
   }
 }
 
-test("unreadable history after choosing the editor allows only one send per explicit request", async () => {
-  await chooseUnknownEditor();
-  await waitForAction("#sendOnce");
-  await delay(4600);
-  assert.deepEqual(await sent(), []);
-  assert.deepEqual(await pendingItems(), ["First prompt", "Second prompt"]);
-  await click("#sendOnce");
+test("Send one before choosing an editor leaves the remaining queue paused", async () => {
+  await chooseUnknownEditor({ single: true });
   await waitForCount(1);
   await until(async () => (await pendingItems()).length === 1, "Unacknowledged first prompt");
   assert.equal(await available("#sendOnce"), false);
-  assert.equal(await available("#runQueue"), false);
   await page("fixture.finish()");
   await waitForAction("#sendOnce", 10000);
+  assert.equal(await available("#start"), true);
   await delay(4800);
   assert.deepEqual(await pendingItems(), ["Second prompt"]);
   assert.deepEqual(await sent(), ["First prompt"]);
   assert.deepEqual(await page("fixture.unintended"), []);
 });
 
-test("unreadable history lets the user run a queue with a fresh Stop cycle per message", async () => {
-  await chooseUnknownEditor();
-  await waitForAction("#runQueue");
-  await click("#runQueue");
+test("Start continues automatically after choosing an editor with only a Stop cycle", async () => {
+  await chooseUnknownEditor({ receipt: "stop" });
   await waitForCount(1);
   await until(async () => (await pendingItems()).length === 1, "First send was not acknowledged");
   await delay(4700);
@@ -594,38 +590,65 @@ test("unreadable history lets the user run a queue with a fresh Stop cycle per m
   assert.deepEqual(await page("fixture.unintended"), []);
 });
 
-test("unreadable history fallback stays unavailable during drafts, dialogs and generation", async () => {
+test("a fresh user turn and a Stop cycle advance without an assistant turn or reply text", async () => {
+  await openChat("/c/modern");
+  await page('fixture.receipt = "user-only"');
+  await add("First prompt");
+  await add("Second prompt");
+  await click("#start");
+  for (let i = 1; i <= 2; i++) {
+    await waitForCount(i, 11000);
+    await until(async () => (await pendingItems()).length === 2 - i, "User turn was not acknowledged");
+    assert.equal(await page('document.querySelectorAll("[data-turn=user]").length'), i + 1);
+    assert.equal(await page(`!!document.querySelector('[aria-label="Stop response"]')`), true);
+    await page("fixture.finish()");
+    assert.equal(await page('document.querySelectorAll("[data-turn=assistant]").length'), 1,
+      "Only the reply that predated the queue should be visible");
+  }
+  await until(async () => (await status()).includes("All queued messages sent"), "Queue did not finish", 11000);
+  assert.deepEqual(await sent(), ["First prompt", "Second prompt"]);
+});
+
+test("automatic sending waits through drafts, dialogs and active generation on unreadable history", async () => {
   await chooseUnknownEditor();
-  await waitForAction("#sendOnce");
   await page('fixture.draft("Keep this text")');
   await until(async () => (await status()).includes("draft"), "Draft blocker missing");
   assert.equal(await available("#sendOnce"), false);
-  assert.equal(await available("#runQueue"), false);
   assert.equal(await page('document.querySelectorAll("main .ProseMirror")[1].textContent'), "Keep this text");
   await page(`fixture.draft(""); document.body.insertAdjacentHTML("beforeend", '<div role="dialog">Review</div>')`);
   await until(async () => (await status()).includes("dialog"), "Dialog blocker missing");
   assert.equal(await available("#sendOnce"), false);
-  assert.equal(await available("#runQueue"), false);
   await page(`document.querySelector('[role="dialog"]').remove(); document.body.insertAdjacentHTML("beforeend", '<button data-testid="stop-button">Stop</button>')`);
   await until(async () => (await status()).includes("finish"), "Generation blocker missing");
   assert.equal(await available("#sendOnce"), false);
-  assert.equal(await available("#runQueue"), false);
-  await page('document.querySelector("[data-testid=stop-button]").remove()');
-  await waitForAction("#sendOnce");
+  await delay(4800);
   assert.deepEqual(await sent(), []);
   assert.deepEqual(await pendingItems(), ["First prompt", "Second prompt"]);
+  await page('document.querySelector("[data-testid=stop-button]").remove()');
+  await waitForCount(1);
+  assert.deepEqual(await sent(), ["First prompt"]);
+});
+
+test("pausing while a reply streams prevents the next automatic send", async () => {
+  await chooseUnknownEditor();
+  await waitForCount(1);
+  await until(async () => (await pendingItems()).length === 1, "First send was not acknowledged");
+  await click("#pause");
+  await page("fixture.finish()");
+  await delay(7000);
+  assert.deepEqual(await sent(), ["First prompt"]);
+  assert.deepEqual(await pendingItems(), ["Second prompt"]);
+  assert.equal(await available("#start"), true);
 });
 
 test("unreadable history after a short reply still requires a new request in Send one mode", async () => {
-  await chooseUnknownEditor();
-  await waitForAction("#sendOnce");
+  await chooseUnknownEditor({ single: true });
   await page(`document.querySelector("main button").addEventListener("click", () => {
     const stop = document.querySelector('button[aria-label="Stop response"]');
     stop.hidden = true;
     setTimeout(() => { stop.hidden = false; }, 70);
     setTimeout(() => fixture.finish(), 280);
   }, {once:true})`);
-  await click("#sendOnce");
   await waitForCount(1);
   await until(async () => (await pendingItems()).length === 1, "Short generation was missed");
   await waitForAction("#sendOnce");
@@ -633,22 +656,50 @@ test("unreadable history after a short reply still requires a new request in Sen
   assert.deepEqual(await pendingItems(), ["Second prompt"]);
 });
 
-test("plain transcript acknowledges a prompt without Stop but waits for each reply confirmation", async () => {
-  await chooseUnknownEditor();
-  await page('fixture.receipt = "plain"');
-  await waitForAction("#runQueue");
-  await click("#runQueue");
-  for (let i = 1; i <= 2; i++) {
-    await waitForCount(i);
-    await waitForAction("#replyDone", 12000);
-    assert.equal(await page('document.querySelector("main").lastElementChild.textContent'), i === 1 ? "First prompt" : "Second prompt");
-    assert.deepEqual(await pendingItems(), i === 1 ? ["Second prompt"] : []);
-    await page("fixture.finish()");
-    if (i === 1) await delay(4700);
-    assert.equal((await sent()).length, i, "An opaque reply must not be assumed complete");
-    await click("#replyDone");
+test("Start alone advances a plain transcript only after the reply stops changing", async () => {
+  await openChat("/c/unknown");
+  await page('document.querySelector("main .ProseMirror").remove(); fixture.receipt = "plain"');
+  await add("First prompt");
+  await add("Second prompt");
+  // A manually submitted prompt may still be receiving a plain reply when Start is clicked.
+  await page('fixture.showPartialReply("Still")');
+  await click("#start");
+  for (const text of ["Still writing", "Still writing the", "Still writing the earlier", "Earlier reply complete"]) {
+    await delay(1850);
+    assert.deepEqual(await sent(), [], "Start interrupted the prior reply");
+    assert.equal(await page('document.querySelector("main .ProseMirror").textContent'), "",
+      "The first queued prompt was composed while the earlier reply was changing");
+    await page("fixture.showPartialReply(" + JSON.stringify(text) + ")");
   }
-  await until(async () => (await status()).includes("All queued messages sent"), "Missing final reply confirmation");
+  await delay(3400);
+  assert.deepEqual(await sent(), [], "The first send did not wait for the earlier reply to settle");
+  await waitForCount(1);
+  await until(async () => (await pendingItems()).length === 1, "Plain prompt was not acknowledged");
+  const assertWaiting = async () => {
+    assert.deepEqual(await sent(), ["First prompt"]);
+    assert.equal(await page('document.querySelector("main .ProseMirror").textContent'), "",
+      "The queue started composing a follow-up before the reply settled");
+    assert.deepEqual(await pendingItems(), ["Second prompt"]);
+  };
+  await page(`document.querySelector("main").insertAdjacentHTML("beforeend",
+    '<div role="status">Processing</div><div data-sonner-toast>Saved</div><button>Copy</button>' +
+    '<div>Thinking for 10s</div><div>Searching the web…</div>')`);
+  await delay(8000);
+  await assertWaiting();
+  // Stream into the same text node for longer than the full quiet period.
+  for (const text of ["Writing", "Writing a", "Writing a reply"]) {
+    await page("fixture.showPartialReply(" + JSON.stringify(text) + ")");
+    await delay(2500);
+    await assertWaiting();
+  }
+  await page("fixture.finish()");
+  await delay(5600);
+  await assertWaiting();
+  await waitForCount(2, 5500);
+  await until(async () => (await pendingItems()).length === 0, "Second prompt was not acknowledged");
+  assert.equal((await status()).includes("All queued messages sent"), false);
+  await page("fixture.finish()");
+  await until(async () => (await status()).includes("All queued messages sent"), "Queue did not finish", 11000);
   assert.deepEqual(await sent(), ["First prompt", "Second prompt"]);
   assert.deepEqual(await page("fixture.unintended"), []);
 });
@@ -674,10 +725,7 @@ test("virtualized history with unchanged counts and repeated text uses fresh mes
 });
 
 test("missing receipt lets the user confirm an answered prompt and continue without resending it", async () => {
-  await chooseUnknownEditor();
-  await page('fixture.receipt = "none"');
-  await waitForAction("#runQueue");
-  await click("#runQueue");
+  await chooseUnknownEditor({ receipt: "none" });
   await waitForCount(1);
   await page("fixture.finish()");
   await waitForAction("#confirmSent", 24000);
@@ -695,9 +743,8 @@ test("missing receipt lets the user confirm an answered prompt and continue with
 });
 
 test("late indicator is observed even when the chosen editor is replaced and generation is short", async () => {
-  await chooseUnknownEditor();
-  await page(`fixture.receipt="plain";
-    document.querySelector("main button").addEventListener("click", () => {
+  await chooseUnknownEditor({ single: true, receipt: "plain" });
+  await page(`document.querySelector("main button").addEventListener("click", () => {
       const old = document.querySelectorAll("main .ProseMirror")[1];
       old.replaceWith(old.cloneNode(true));
       setTimeout(() => {
@@ -707,8 +754,6 @@ test("late indicator is observed even when the chosen editor is replaced and gen
         setTimeout(() => {button.remove();fixture.finish();},70);
       }, 850);
     }, {once:true})`);
-  await waitForAction("#sendOnce");
-  await click("#sendOnce");
   await waitForCount(1);
   await until(async () => (await pendingItems()).length === 1, "Replacement lost the receipt");
   await waitForAction("#sendOnce", 8500);
@@ -717,11 +762,8 @@ test("late indicator is observed even when the chosen editor is replaced and gen
 });
 
 test("old prompt text and a cleared field are insufficient, Not sent keeps both items paused",async()=>{
-  await chooseUnknownEditor();
-  await page(`fixture.receipt="none";
-    document.querySelector("main").insertAdjacentHTML("beforeend","<div>First prompt</div>")`);
-  await waitForAction("#runQueue");
-  await click("#runQueue");
+  await chooseUnknownEditor({ receipt: "none" });
+  await page('document.querySelector("main").insertAdjacentHTML("beforeend","<div>First prompt</div>")');
   await waitForCount(1);
   await page("fixture.finish()");
   await waitForAction("#notSent",24000);
@@ -733,10 +775,7 @@ test("old prompt text and a cleared field are insufficient, Not sent keeps both 
 });
 
 test("new feedback controls after an exact plain prompt allow automatic queue progress",async()=>{
-  await chooseUnknownEditor();
-  await page('fixture.receipt="plain"');
-  await waitForAction("#runQueue");
-  await click("#runQueue");
+  await chooseUnknownEditor({ receipt: "plain" });
   for (let i=1;i<=2;i++) {
     await waitForCount(i);
     await until(async () => (await pendingItems()).length === 2-i,"Expected one acknowledged send");
@@ -756,8 +795,6 @@ test("an unrelated replacement field cannot inherit the chosen message box durin
     old.parentElement.append(other);
     old.remove();
   },{once:true})`);
-  await waitForAction("#runQueue");
-  await click("#runQueue");
   await waitForCount(1);
   await page("fixture.finish()");
   await delay(6700);
@@ -767,10 +804,7 @@ test("an unrelated replacement field cannot inherit the chosen message box durin
 });
 
 test("a toast and sidebar repeating the prompt cannot confirm a send",async()=>{
-  await chooseUnknownEditor();
-  await page('fixture.receipt="none"');
-  await waitForAction("#runQueue");
-  await click("#runQueue");
+  await chooseUnknownEditor({ receipt: "none" });
   await waitForCount(1);
   await page(`document.body.insertAdjacentHTML("beforeend",'<aside><div>First prompt</div></aside><div role="status">First prompt</div>')`);
   await delay(1600);

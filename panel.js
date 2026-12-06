@@ -72,15 +72,14 @@ globalThis.MessageQueue.createPanel = function createPanel(queue, route, editor,
       .number { flex:none; color:var(--muted); font-size:12px; min-width:20px; font-variant-numeric:tabular-nums }
       .prompt { flex:1; min-width:0; font-size:13px; overflow-wrap:anywhere; white-space:pre-wrap;
         max-height:78px; overflow:auto; margin-right:4px }
-      footer { border-top:1px solid var(--line); padding-top:13px; margin-top:13px; gap:12px }
+      footer { border-top:1px solid var(--line); padding-top:13px; margin-top:13px; flex-wrap:wrap }
       output { flex:1; overflow-wrap:anywhere; color:var(--muted); font-size:12px }
       output.running::before { content:""; display:inline-block; width:7px; height:7px; border-radius:50%;
         margin:0 6px 1px 0; background:var(--accent) }
       #choose { margin-top:10px; color:var(--accent); background:var(--tint) }
       #panel.picking header, #panel.picking .entry, #panel.picking #pending { display:none }
       #panel.picking footer { margin:0; border:0; padding:0 }
-      #fallback { margin-top:10px; font-size:12px; color:var(--muted) }
-      #fallback .actions { gap:8px; display:grid; grid-template-columns:1fr 1fr }
+      footer output { min-width:100px }
       #review { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px }
       #review button { flex:1 }
       #replyDone { margin-top:10px }
@@ -106,16 +105,10 @@ globalThis.MessageQueue.createPanel = function createPanel(queue, route, editor,
         <ol id="items" aria-label="Pending messages"></ol>
       </div>
       <footer><output id="status" aria-live="polite"></output>
-        <button id="start" class="primary">Start queue</button>
+        <button id="sendOnce" title="Send just the first prompt and pause" hidden>Send one</button>
+        <button id="start" class="primary" title="Send each prompt automatically after the previous reply finishes">Start queue</button>
         <button id="pause" hidden>Pause</button>
       </footer>
-      <div id="fallback" hidden>
-        <span><b>Run queue</b> waits for each reply to finish. <b>Send one</b> submits only the first message.</span>
-        <div class="actions">
-          <button id="sendOnce">Send one</button>
-          <button id="runQueue" class="primary">Run queue</button>
-        </div>
-      </div>
       <div id="review" hidden>
         <button id="notSent" title="Keep the first prompt and pause. Nothing will be sent.">Not sent</button>
         <button id="confirmSent" class="primary">Sent &amp; reply finished</button>
@@ -224,7 +217,7 @@ globalThis.MessageQueue.createPanel = function createPanel(queue, route, editor,
     const path = route();
     if (picker.active && (!queue.running || path !== queue.route || queue.status !== picker.missing)) picker.cancel();
     const list = JSON.stringify([queue.items, queue.phase === "ack", queue.uncertain]);
-    const state = JSON.stringify([list, path, queue.route, queue.running, queue.status, queue.phase, !!queue.offer, !!queue.review, queue.replyHelp, picker.active, picker.hint]);
+    const state = JSON.stringify([list, path, queue.route, queue.running, queue.status, queue.phase, !!queue.review, queue.replyHelp, picker.active, picker.hint]);
     if (state === lastState) return;
     lastState = state;
     if (list !== lastList) {
@@ -242,7 +235,6 @@ globalThis.MessageQueue.createPanel = function createPanel(queue, route, editor,
     $("panel").classList.toggle("picking", picker.active);
     $("review").hidden = !queue.review || path !== (queue.review.destination || queue.route);
     $("replyDone").hidden = !queue.replyHelp || path !== queue.route || !queue.running;
-    $("fallback").hidden = !queue.offer || !queue.running || path !== queue.route;
     $("choose").hidden = !queue.running || queue.status !== picker.missing || path !== queue.route;
     $("choose").textContent = picker.active ? "Cancel selection" : "Choose message box";
     $("status").textContent = queue.review && $("review").hidden ? "Return to the chat where you sent the prompt."
@@ -252,6 +244,8 @@ globalThis.MessageQueue.createPanel = function createPanel(queue, route, editor,
     $("status").classList.toggle("running", queue.running);
     $("start").hidden = queue.running || !!queue.review;
     $("start").disabled = queue.uncertain || queue.phase === "ack" || (!count && queue.phase !== "reply") || path !== queue.route;
+    $("sendOnce").hidden = $("start").hidden || queue.phase !== "idle" || !count;
+    $("sendOnce").disabled = $("start").disabled;
     $("pause").hidden = !queue.running;
     $("clear").disabled = queue.phase === "ack";
     updateAdd();
@@ -282,19 +276,13 @@ globalThis.MessageQueue.createPanel = function createPanel(queue, route, editor,
     }
   });
   $("add").onclick = add;
-  $("start").onclick = () => {
-    queue.start(route());
+  function start(mode) {
+    queue.start(route(), mode);
     render();
     draft.focus({ preventScroll: true });
-  };
-  function useIndicator(mode) {
-    if (queue.useIndicator(mode, route())) {
-      render();
-      draft.focus({ preventScroll: true });
-    }
   }
-  $("sendOnce").onclick = () => useIndicator("once");
-  $("runQueue").onclick = () => useIndicator("auto");
+  $("start").onclick = () => start("auto");
+  $("sendOnce").onclick = () => start("once");
   function decide(event, action) {
     if (!event.isTrusted || event.detail>1) return;
     action(snapshot());

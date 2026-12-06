@@ -3,9 +3,9 @@ const assert=require("node:assert/strict");
 const {Queue}=require("../queue.js");
 const route="/c/example";
 const view=(x={})=>({route,ready:true,busy:false,blocked:false,error:false,users:1,assistants:1,replyId:"a1",reply:"Initial answer",lastUser:"Initial question",hasReply:true,...x});
-const setup=()=>{
+const setup=(mode="auto")=>{
   const q=new Queue({settle:100,ackTimeout:500,replyTimeout:1000});
-  q.add("First",route);q.add("Second",route);q.start(route);
+  q.add("First",route);q.add("Second",route);q.start(route,mode);
   const calls=[];const send=async text=>{calls.push(text);return {clicked:true};};
   return {q,calls,step:(t,x)=>q.tick(view(x),send,t)};
 };
@@ -156,9 +156,8 @@ test("an unrecognized existing chat explains missing history and never sends", a
 
 const opaque = {users:0,assistants:0,hasReply:false,lastUser:"",reply:"",replyId:"",editor:{},empty:true};
 test("a single manual send needs both a cleared composer and a generation signal", async () => {
-  const {q, step, calls} = setup();
+  const {q, step, calls} = setup("once");
   await step(0, opaque);
-  assert.equal(q.useIndicator("once",route),true);
   await step(10, opaque);
   await step(120, opaque);
   assert.deepEqual(calls,["First"]);
@@ -170,12 +169,11 @@ test("a single manual send needs both a cleared composer and a generation signal
   assert.deepEqual(q.items,["Second"]);
   await step(280,opaque); await step(400,opaque); await step(520,opaque); await step(900,opaque);
   assert.deepEqual(calls,["First"]);
-  assert.ok(q.offer);
+  assert.equal(q.running,false);
 });
 test("automatic mode waits for generation to start, end and stay idle between messages", async () => {
   const {q, step, calls} = setup();
   await step(0,opaque);
-  assert.equal(q.useIndicator("auto",route),true);
   await step(10,opaque); await step(120,opaque);
   await step(150,{...opaque,busy:true}); await step(500,{...opaque,busy:true});
   await step(510,opaque); await step(560,{...opaque,busy:true});
@@ -185,33 +183,33 @@ test("automatic mode waits for generation to start, end and stay idle between me
   assert.deepEqual(calls,["First","Second"]);
   await step(810,{...opaque,busy:true}); await step(860,opaque); await step(980,opaque);
   assert.equal(q.running,false);
-  assert.equal(q.indicator,null);
+  assert.equal(q.phase,"idle");
 });
 test("unconfirmed sends in indicator mode never repeat or advance", async () => {
   const {q, step, calls} = setup();
-  await step(0,opaque); q.useIndicator("auto",route);
+  await step(0,opaque);
   await step(10,opaque); await step(120,opaque);
   await step(700,opaque); await step(1500,opaque);
   assert.deepEqual(calls,["First"]);
   assert.equal(q.uncertain,true);
   assert.deepEqual(q.items,["First","Second"]);
-  assert.equal(q.useIndicator("auto",route),false);
+  assert.equal(q.start(route),false);
 });
-test("a changed editor, route, draft, error or pause invalidates a pending indicator send", async () => {
+test("a changed editor, route, draft, error, pause or reorder resets the pre-send check", async () => {
   for (const change of [{editor:{}},{route:"/c/another"},{ready:false,empty:false},{blocked:true},{error:true},{busy:true},"pause","reorder"]) {
     const {q,step,calls}=setup();
-    await step(0,opaque); q.useIndicator("once",route); await step(10,opaque);
+    await step(0,opaque); await step(10,opaque);
     if (change === "pause") {q.pause();q.start(route);}
     else if (change === "reorder") q.moveUp(1);
     else await step(120,{...opaque,...change});
-    await step(240,opaque); await step(360,opaque);
+    await step(240,opaque); await step(310,opaque);
     assert.deepEqual(calls,[]);
   }
 });
 
 test("Send one never proceeds to the next prompt when the transcript becomes visible again", async () => {
-  const {q, step, calls}=setup();
-  await step(0,opaque); q.useIndicator("once",route);
+  const {q, step, calls}=setup("once");
+  await step(0,opaque);
   await step(10,opaque); await step(120,opaque); await step(150,{...opaque,busy:true});
   await step(200,opaque); await step(310,opaque);
   await step(320,opaque);
@@ -223,7 +221,7 @@ test("Send one never proceeds to the next prompt when the transcript becomes vis
 
 test("review cannot auto-retry, advance twice, confirm a busy reply or cross chats", async () => {
   const {q,step,calls}=setup();
-  await step(0,opaque); q.useIndicator("auto",route);
+  await step(0,opaque);
   await step(10,opaque);await step(120,opaque);await step(720,opaque);
   assert.ok(q.uncertain);
   for (const block of [{route:"/c/another"},{busy:true},{error:true},{blocked:true}]) {
@@ -237,8 +235,8 @@ test("review cannot auto-retry, advance twice, confirm a busy reply or cross cha
 });
 
 test("a manual decision on a single send cannot restart the rest of the queue",async()=>{
-  const {q,step,calls}=setup();
-  await step(0,opaque); q.useIndicator("once",route);
+  const {q,step,calls}=setup("once");
+  await step(0,opaque);
   await step(10,opaque);await step(120,opaque);await step(720,opaque);
   assert.equal(q.reviewSend(true,view(opaque)),true);
   await step(800,opaque);await step(920,opaque);
@@ -260,16 +258,16 @@ test("old user ID cannot acknowledge identical prompt text and a new ID cannot c
 
 test("a manually confirmed reply with only a visible user turn authorizes the next item once",async()=>{
   const {q,step,calls}=setup();
-  q.replyTimeout=10000;
+  q.replyTimeout=60000;
   const visibleUser={editor:opaque.editor,empty:true,users:2,lastUser:"First",hasReply:false};
-  await step(0,opaque);q.useIndicator("auto",route);
+  await step(0,opaque);
   await step(20,opaque);await step(140,opaque);
   const after={...visibleUser,users:1};
-  await step(250,after);await step(3500,after);
+  await step(250,after);await step(31000,after);
   assert.equal(q.replyHelp,true);
   assert.equal(q.confirmReply(view({...after,busy:true})),false);
   assert.equal(q.confirmReply(view(after)),true);
-  await step(3600,after);await step(3800,after);
+  await step(31100,after);await step(31300,after);
   assert.deepEqual(calls,["First","Second"]);
   assert.equal(q.verified,null);
 });
@@ -291,7 +289,7 @@ test("a new chat with unreadable messages offers review on its new route and sta
 
 test("confirming a delayed visible user message lets the next prompt proceed exactly once",async()=>{
   const {q,step,calls}=setup();
-  await step(0,opaque);q.useIndicator("auto",route);
+  await step(0,opaque);
   await step(10,opaque);await step(120,opaque);await step(720,opaque);
   const late={...opaque,users:1,userId:"new",lastUser:"First"};
   assert.equal(q.reviewSend(true,view(late)),true);
@@ -301,11 +299,97 @@ test("confirming a delayed visible user message lets the next prompt proceed exa
 
 test("manual confirmation can release a prompt when the new assistant turn has no readable text",async()=>{
   const {q,step,calls}=setup();
-  q.replyTimeout=10000;
+  q.replyTimeout=60000;
   const blank={...answer,reply:"",editor:opaque.editor,empty:true};
   await step(0,{editor:opaque.editor});await step(150,{editor:opaque.editor});
-  await step(250,blank);await step(3600,blank);
+  await step(250,blank);await step(31000,blank);
   assert.equal(q.confirmReply(view(blank)),true);
-  await step(3800,blank);await step(4000,blank);
+  await step(31200,blank);await step(31400,blank);
   assert.deepEqual(calls,["First","Second"]);
+});
+
+test("Start alone waits for actual plain reply text and restarts the quiet period on edits",async()=>{
+  const {q,step,calls}=setup();
+  q.replyTimeout=60000;
+  await step(0,opaque);await step(100,opaque);
+  const echo={...opaque,newPrompt:true};
+  await step(200,echo);await step(8200,echo);
+  assert.deepEqual(calls,["First"]);
+  assert.equal(q.replyHelp,false);
+  await step(8400,{...echo,observedReply:"Writing"});
+  const done={...echo,observedReply:"Writing done"};
+  await step(13500,done);await step(19300,done);
+  assert.equal(q.phase,"reply");
+  await step(19600,done);await step(19700,done);
+  assert.deepEqual(calls,["First","Second"]);
+});
+
+test("a busy cycle can finish a known user turn with no readable assistant markup", async()=>{
+  const {step,calls}=setup();
+  const box={editor:opaque.editor,empty:true};
+  await step(0,box);await step(100,box);
+  const user={...box,users:2,lastUser:"First",hasReply:false};
+  await step(200,{...user,busy:true});await step(300,user);await step(410,user);await step(450,user);
+  assert.deepEqual(calls,["First","Second"]);
+});
+
+test("a generation already running on Start can unblock a partially readable chat",async()=>{
+  const {step,calls}=setup();
+  const active={editor:opaque.editor,empty:true,hasReply:false};
+  await step(0,{...active,busy:true});await step(105,{...active,busy:true});
+  await step(200,active);await step(310,active);
+  assert.deepEqual(calls,["First"]);
+});
+
+test("Send one on a normal conversation pauses after exactly one completed reply",async()=>{
+  const {q,step,calls}=setup("once");
+  await step(0);await step(100);await step(200,answer);await step(300,answer);await step(420,answer);await step(600,answer);
+  assert.deepEqual(calls,["First"]);assert.equal(q.running,false);
+});
+
+test("a completed Stop cycle stays valid through Pause, Send one and temporary blockers",async()=>{
+  for(const reason of ["pause","once","dialog","draft"]) {
+    const {q,step,calls}=setup(reason==="once"?"once":"auto");
+    const box={editor:opaque.editor,empty:true};
+    const user={...box,users:2,lastUser:"First",userId:"u2",hasReply:false};
+    await step(0,box);await step(100,box);
+    await step(200,{...user,busy:true});
+    if(reason==="pause") q.pause();
+    await step(300,user);await step(420,user);
+    if(reason==="dialog") await step(430,{...user,blocked:true});
+    if(reason==="draft") await step(430,{...user,ready:false,empty:false});
+    if(reason==="pause" || reason==="once") assert.ok(q.start(route));
+    await step(500,user);await step(610,user);
+    assert.deepEqual(calls,["First","Second"],reason);
+  }
+});
+
+test("a Stop cycle for an earlier prompt cannot release a different unanswered prompt",async()=>{
+  const {step,calls}=setup();
+  const user={editor:opaque.editor,empty:true,users:2,lastUser:"First",userId:"u2",hasReply:false};
+  await step(0,user);await step(100,{...user,busy:true});
+  const other={...user,lastUser:"Different",userId:"u3"};
+  await step(220,other);await step(350,other);
+  assert.deepEqual(calls,[]);
+});
+
+test("a transient empty transcript cannot replace known message IDs with a Stop-only receipt",async()=>{
+  const {q,step,calls}=setup();
+  const box={editor:opaque.editor,empty:true};
+  await step(0,box);await step(100,box);
+  await step(160,{...opaque,busy:true});
+  assert.equal(q.phase,"ack");
+  await step(200,{...box,...answer,busy:true});await step(300,{...box,...answer});
+  await step(420,{...box,...answer});await step(500,{...box,...answer});
+  assert.deepEqual(calls,["First","Second"]);
+});
+
+test("an assistant-only layout can follow a fresh reply when the submitted prompt has no author tag",async()=>{
+  const {step,calls,q}=setup();
+  const base={...opaque,assistants:1,hasReply:true,replyId:"a1",reply:"Old"};
+  await step(0,base);await step(100,base);
+  const done={...base,newPrompt:true,replyId:"a2",reply:"New"};
+  await step(210,done);await step(300,done);await step(420,done);await step(510,done);
+  assert.deepEqual(calls,["First","Second"]);
+  assert.equal(q.phase,"ack");
 });

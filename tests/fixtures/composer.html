@@ -84,15 +84,21 @@
     : editor.children.length ? Array.from(editor.children, paragraph => paragraph.textContent).join("\n")
     : editor.textContent;
   const sent = [];
-  let generation;
+  let generation, plainReply;
   let turnCount = 0;
   let enableTimer;
   function turn(role, text) {
+    if (role === "assistant" && window.fixture?.receipt === "user-only") return;
     if (layout === "unknown") {
-      if (window.fixture?.receipt === "none") return;
+      if (["none", "stop"].includes(window.fixture?.receipt)) return;
+      if (role === "assistant" && plainReply) {
+        plainReply.firstChild.data = text;
+        return;
+      }
       const line = document.createElement("div");
       line.textContent = text;
       transcript.append(line);
+      if (role === "assistant") plainReply = line;
       return;
     }
     if (layout === "virtualized") {
@@ -139,6 +145,7 @@
     const text = read();
     if (!text.trim() || generation) throw new Error("Unexpected or overlapping send");
     sent.push(text);
+    plainReply = null;
     if (location.pathname === "/c/refocus") setTimeout(() => editor.focus(), 50);
     if (legacy) editor.value = "";
     else editor.innerHTML = "<p><br></p>";
@@ -147,7 +154,7 @@
     generation.type = "button";
     generation.setAttribute("aria-label", legacy ? "Stop generating" : "Stop response");
     generation.textContent = "Stop";
-    if (!fixture.receipt) composer.append(generation);
+    if (!["plain", "none"].includes(fixture.receipt)) composer.append(generation);
     if (location.pathname === "/") {
       history.pushState({}, "", "/c/created");
       setTimeout(() => turn("user", text), 600);
@@ -159,7 +166,7 @@
     sent,
     unintended,
     intercepted,
-    showPartialReply() { turn("assistant", "Partial reply"); },
+    showPartialReply(text = "Partial reply") { turn("assistant", text); },
     finish() {
       if (!generation) throw new Error("Nothing is generating");
       if (!transcript.lastElementChild.querySelector(".markdown")) turn("assistant", "Completed reply");

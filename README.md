@@ -2,7 +2,7 @@
 
 # Message Queue for ChatGPT
 
-**Write now. Send one message at a time.**
+**Press Start once. Each follow-up goes out after the previous reply finishes.**
 
 A tiny, free, open-source Chrome extension for queuing follow-up prompts in the ChatGPT web app.
 
@@ -26,9 +26,17 @@ Keep writing while ChatGPT is busy. Add follow-up messages to the queue panel an
 - **Conservative:** never automatically retries an uncertain submission.
 - **Lightweight:** no API keys, server, tracking or extra permissions.
 
+## Automatic sending in v1.5.0
+
+Add your prompts, then click **Start queue** once. You can minimize the panel while the queue runs. **Send one** is optional and pauses after the first prompt.
+
+The queue watches the latest message, the Stop button and changes to the reply. It waits for the composer to be available and for the reply to stay stable for four seconds. If ChatGPT displays only plain text without a completion signal, the queue waits for a new answer after your prompt and six seconds without further edits. New text restarts that check.
+
+If you press Start during an existing answer, the queue checks for ongoing generation and changing text before it types. Keep the tab open. A draft, attachment or open dialog can delay the next message.
+
 ## If a send needs your review
 
-**Version 1.4.0** checks new message IDs, newly displayed prompt text and brief generation indicators. It can follow a conversation even when ChatGPT replaces an older message in the visible list. A cleared editor alone never confirms delivery.
+An empty editor alone cannot confirm delivery. If the queue cannot tell whether a message went through, it stops before it could send a duplicate.
 
 If you see **Check send**, look at the first queued prompt and the latest message in the actual chat. The queue keeps the first prompt until you decide.
 
@@ -40,17 +48,6 @@ If you see **Check send**, look at the first queued prompt and the latest messag
 | A reply is still in progress or you are unsure | Wait and check the chat. Leave the item in place. |
 
 **Updating from an older version?** Save your unfinished draft and unsent prompts first. After refreshing, add only the prompts missing from the conversation. If the first prompt is already there, skip it.
-
-## If the queue cannot read conversation history
-
-The queue checks several conversation layouts, including chats outside the first main panel. If the queue still cannot read earlier messages, it offers two controls once the message box is empty and ready. Make sure the previous reply is complete before choosing either one.
-
-| Control | What happens |
-| --- | --- |
-| **Run queue** | Sends the first prompt and waits for each reply to finish before continuing in order. |
-| **Send one** | Sends only the first prompt. The remaining prompts stay in the queue for your review. |
-
-The queue looks for an empty editor and a new prompt or generation indicator after each send. When it detects completion, it checks for four seconds of stability before continuing. If confirmation is missing, use the review controls above. Pausing or changing chats ends this mode.
 
 ## If the queue cannot find the message box
 
@@ -100,7 +97,7 @@ This is a Manifest V3 unpacked extension, not a Chrome Web Store listing.
 2. Click **Queue** and type your next prompt.
 3. Press **Add to queue** (or **Ctrl + Enter** / **Cmd + Enter**).
 4. Add as many follow-up prompts as needed.
-5. Press **Start queue**. The queue sends the first prompt from an empty new chat. For follow-ups, it waits for the latest reply to finish and the composer to be empty.
+5. Press **Start queue** once. After each reply finishes, the next prompt goes out automatically.
 6. Use **Pause** to stop sending new prompts. You can still add and reorder messages while paused.
 
 **Example:** Queue “Explain this simply,” then “Give three examples,” then “Summarize the answer.” They are submitted one at a time.
@@ -113,7 +110,7 @@ Runs only on `https://chatgpt.com/*` using the visible page and native Send butt
 | --- | --- |
 | ChatGPT is generating | Waits. |
 | Existing draft, detected attachment or open dialog | Waits and shows what is blocking it. |
-| Conversation history unavailable | After the last reply finishes, select **Run queue** or **Send one**. |
+| Message labels unavailable | Checks for a newly displayed prompt, generation activity and stable reply text. |
 | The queue can’t identify the editor | Click **Choose message box**, then click inside ChatGPT’s message box. |
 | Another conversation opens | Pauses and retains the original queue. |
 | Unconfirmed send | Choose **Sent & reply finished** or **Not sent** after checking the chat. |
@@ -125,7 +122,7 @@ Runs only on `https://chatgpt.com/*` using the visible page and native Send butt
 - Use text prompts and keep the ChatGPT tab open.
 - Pause does not cancel a message already submitted.
 - Background tabs can be throttled. This is not a background service.
-- The extension infers reply completion from the web UI. ChatGPT may change its HTML, controls, language or tool-approval flows; these can delay sending or cause detection to fail. Review your prompts and avoid interacting with the native composer during automatic sending. Completion detection is not guaranteed.
+- The queue estimates completion from the visible page. If ChatGPT hides the Stop button, a long pause in streaming can look like the end of a reply. Page changes and tool approvals can also delay or interrupt the queue. Use **Pause** before intervening.
 - Does not bypass usage limits, subscription restrictions or safety controls.
 - Independent community project; not affiliated with or endorsed by OpenAI.
 
@@ -138,7 +135,7 @@ node --test
 node --check content.js
 ```
 
-The unit tests cover sending in order, reply detection, pausing, navigation, uncertain sends and blocked states. The Chrome integration tests use the DevTools Protocol and a local composer fixture. They exercise keyboard capture, paste, Bengali text composition, cursor position during sends, queue controls, messages wrapped in `display: contents`, rich-text editors without a fixed ID, localized controls, voice mode, manual selection among multiple editors, short generation indicators, repeated prompt text, replaced message rows, and manual recovery when the transcript is unreadable. With Node.js 22 or newer and Chrome for Testing installed, run:
+The unit tests cover sending in order, reply detection, pausing, navigation, uncertain sends and blocked states. The Chrome integration tests use the DevTools Protocol and a local composer fixture. They exercise keyboard capture, paste, Bengali text composition, cursor position during sends, queue controls, messages wrapped in `display: contents`, rich-text editors without a fixed ID, localized controls, voice mode, manual selection among multiple editors, short generation indicators, repeated prompt text, replaced message rows, plain-text streaming with no Stop button, automatic follow-ups after one click, and manual recovery when a send cannot be verified. With Node.js 22 or newer and Chrome for Testing installed, run:
 
 ```bash
 CHROME_BIN=/path/to/chrome node --test tests/chrome.integration.mjs

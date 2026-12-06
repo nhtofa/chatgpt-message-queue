@@ -108,7 +108,7 @@
   }
   const enabled=el=>!!el && !el.matches(":disabled, [readonly], [aria-disabled=true], [aria-readonly=true]");
   function busy(el) {
-    const selector = stopSelector + ', [data-is-streaming="true"], [data-streaming="true"]';
+    const selector = stopSelector + ', [data-is-streaming="true"], [data-streaming="true"], .result-streaming, [data-message-author-role="assistant"][aria-busy="true"], [data-turn="assistant"][aria-busy="true"]';
     return !!find(document, selector) || !!(el && el.getRootNode() !== document && find(el.getRootNode(), selector));
   }
   const blocked=el=>!!find(document,'[role="dialog"], [aria-modal="true"]') || !!(el && (el.querySelector('img, [contenteditable="false"]') || find(scope(el),'[data-testid="attachment-preview"], [data-testid="file-preview"], [data-testid="remove-file-button"], button[aria-label^="Remove attachment"], button[aria-label^="Remove file"]')));
@@ -156,6 +156,30 @@
     return [];
   }
 
+  const transcriptSelector = 'main, [role=main], [role=log], [data-testid=conversation]';
+  const excludedRegion = 'aside, [role=complementary], [role=status], [role=alert], [role=alertdialog], [role=tooltip], [data-sonner-toast], [aria-live=assertive], nav, [role=navigation], [role=dialog], [hidden], [aria-hidden=true], [inert], form, [contenteditable], [role=menu], #message-queue-extension';
+  const skip = excludedRegion + ', textarea, input, button, a, script, style';
+  const ignore = skip + ', header, footer, time, [role=button], [role=toolbar], [role=progressbar], [role=timer], [role=search], [data-turn=user], [data-message-author-role=user], [data-author-role=user], ' + composerSelector;
+  const placeholder = text => /^(?:[.…]+|(?:thinking|reasoning|loading|generating|working|searching|processing|analyzing)(?: for [0-9.]+ ?(?:s|seconds?|minutes?))?(?: the web)?[.…]*)$/i.test(text);
+
+  // Start can be clicked halfway through an answer with neither author tags nor Stop.
+  // Watch the latest visible transcript text even before our first send.
+  function plainTail(el) {
+    const thread=el?.closest(transcriptSelector) || document.querySelector(transcriptSelector);
+    if(!thread) return "";
+    const walk=document.createTreeWalker(thread,NodeFilter.SHOW_TEXT);
+    let last=thread;
+    while(last.lastChild) last=last.lastChild;
+    walk.currentNode=last;
+    const tail=[];
+    for(let part=last; part && tail.length<16; part=walk.previousNode()) {
+      const parent=part.parentElement;
+      if(part.nodeType!==Node.TEXT_NODE || !parent || !norm(part.data) || parent.closest(ignore) || !renderedTurn(parent)) continue;
+      tail.unshift(part.data);
+    }
+    return norm(tail.join(" "));
+  }
+
   let receipt = null;
   // Some chat layouts have no author attributes. Compare only newly rendered, exact
   // matches outside inputs and menus. An old occurrence of a repeated prompt cannot count.
@@ -163,8 +187,6 @@
     receipt?.disconnect();
     const roots = [...new Set([el.getRootNode(), document])];
     const target = norm(text);
-    const excludedRegion = 'aside, [role=complementary], [role=status], [role=alert], [role=alertdialog], [role=tooltip], [data-sonner-toast], [aria-live=assertive], nav, [role=navigation], [role=dialog], [hidden], [aria-hidden=true], [inert], form, [contenteditable], [role=menu], #message-queue-extension';
-    const skip = excludedRegion + ', textarea, input, button, a, script, style';
     const feedback = '[data-testid="good-response-turn-action-button"], [data-testid="bad-response-turn-action-button"], button[aria-label="Good response" i], button[aria-label="Bad response" i]';
     function matches() {
       const found = new Set();
@@ -193,6 +215,27 @@
     const actions = () => transcriptRoots.flatMap(root =>
       [...root.querySelectorAll(feedback)].filter(button => visible(button) && !button.closest(excludedRegion)));
     const old = matches(), previousActions = new Set(actions());
+    const blocks = 'div, article, section, p, li, blockquote, pre, [role=listitem]';
+    const previousBlocks = new WeakSet(transcriptRoots.flatMap(root => [...root.querySelectorAll(blocks)]));
+    function followingText(prompt) {
+      // Only new transcript blocks following the exact submitted text can be a plain reply.
+      // Never treat an update to an existing sidebar, input or status control as an answer.
+      const thread = prompt.closest(transcriptSelector);
+      if (!thread) return "";
+      const parts=[];
+      for (let row=prompt; row && row!==thread; row=row.parentElement) {
+        for (let next=row.nextElementSibling; next; next=next.nextElementSibling) {
+          if (!next.matches(blocks) || previousBlocks.has(next) || next.closest(ignore) ||
+              next.contains(el) || !renderedTurn(next)) continue;
+          const walk=document.createTreeWalker(next,NodeFilter.SHOW_TEXT);
+          for (let part=walk.nextNode(); part; part=walk.nextNode()) {
+            const parent=part.parentElement;
+            if (norm(part.data) && !placeholder(norm(part.data)) && !parent.closest(ignore) && renderedTurn(parent)) parts.push(part.data);
+          }
+        }
+      }
+      return norm(parts.join(" "));
+    }
     let started=false, prompt=null, dirty=true;
     const observer = new MutationObserver(changes => {
       dirty=true;
@@ -200,12 +243,13 @@
     });
     for (const root of roots) observer.observe(root, {
       childList:true, subtree:true, characterData:true, attributes:true,
-      attributeFilter:["aria-label","data-testid","data-is-streaming","data-streaming","hidden","aria-hidden"]
+      attributeFilter:["aria-label","aria-busy","class","data-testid","data-is-streaming","data-streaming","hidden","aria-hidden"]
     });
     return {
       disconnect() { observer.disconnect(); },
       evidence() {
-        if (dirty && !prompt) {
+        if (dirty && !prompt?.isConnected) {
+          prompt=null;
           dirty=false;
           const current=matches();
           if (current.size>old.size) prompt=[...current].filter(node => !old.has(node)).at(-1);
@@ -213,7 +257,8 @@
         const replyActions=!!prompt?.isConnected && actions().some(button =>
           !previousActions.has(button) && button.getRootNode()===prompt.getRootNode() &&
           !!(prompt.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING));
-        return {sawStart:started, newPrompt:!!prompt, replyActions};
+        const observedReply = prompt?.isConnected ? followingText(prompt) : "";
+        return {sawStart:started, newPrompt:!!prompt?.isConnected, replyActions, observedReply};
       }
     };
   }
@@ -236,7 +281,7 @@
       editor: el && (chosen || el), empty: !!el && !draft, route: route(), ready: !composerStatus, composerStatus, busy: busy(el), blocked: blocked(el),
       users: users.length, assistants: assistants.length,
       userId: user?.dataset.messageId || users.at(-1)?.wrapper.dataset.testid || "",
-      ...(receipt && (q.phase==="ack" || q.phase==="reply") ? receipt.evidence() : {}),
+      ...(receipt ? receipt.evidence() : !turns.length && route()!=="/" ? {observedReply:plainTail(el)} : {}),
       lastUser: value(user?.querySelector(".whitespace-pre-wrap") || user),
       reply: value(assistant?.body),
       replyId: assistant?.body.dataset.messageId || assistant?.wrapper.dataset.testid || "",
@@ -247,7 +292,7 @@
   const draftText=text=>text.replace(/\r\n?/g,"\n").replace(/\u00a0/g," ");
   async function submit(text,allowed,before,useSignal,verified){
     const el=editor(),s=snapshot();
-    const unchanged=x=>x.route===before.route&&x.users===before.users&&x.userId===before.userId&&x.assistants===before.assistants&&x.replyId===before.replyId&&x.reply===before.reply&&x.lastUser===before.lastUser;
+    const unchanged=x=>x.route===before.route&&x.users===before.users&&x.userId===before.userId&&x.assistants===before.assistants&&x.replyId===before.replyId&&x.reply===before.reply&&x.lastUser===before.lastUser&&x.observedReply===before.observedReply;
     const confirmedIdle = before.editor === s.editor && s.empty &&
       ((useSignal && s.users === 0 && s.assistants === 0) || (verified && s.users>0 && before.hasReply===s.hasReply));
     if(!allowed()||!el||!s.ready||s.busy||s.blocked||s.error||(!canSubmit(s) && !confirmedIdle)||!unchanged(s))
@@ -275,7 +320,7 @@
         return {clicked:false,reason:"Composer changed before Send. Review and clear any draft before restarting."};
       const button=sendButton(el);
       if(enabled(button)){
-        if (useSignal) receipt=watchSend(el,text);
+        receipt=watchSend(el,text);
         button.click();
         return {clicked:true};
       }
@@ -318,7 +363,7 @@
   let ticking=false;
   setInterval(async()=>{
     if(ticking)return;
-    if(receipt && q.phase==="idle"){receipt.disconnect();receipt=null;}
+    if(receipt && q.phase==="idle" && !q.running){receipt.disconnect();receipt=null;}
     if (chosen && (chosen.path !== route() || (!q.items.length && q.phase === "idle"))) chosen = null;
     if (picker.active && (!q.running || q.route !== route())) picker.cancel();
     if(!q.running && q.phase==="idle"){render();return;}
@@ -326,7 +371,7 @@
     try{await q.tick(snapshot(),submit);}
     catch(_){q.halt("Could not read ChatGPT's interface. Review the chat before restarting.",q.phase==="ack");}
     finally{
-      if(receipt && q.phase==="idle"){receipt.disconnect();receipt=null;}
+      if(receipt && q.phase==="idle" && !q.running){receipt.disconnect();receipt=null;}
       ticking=false;render();
     }
   },500);
