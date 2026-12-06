@@ -374,3 +374,145 @@ for (const layout of ["contents", "compact"]) {
     await until(async () => (await status()).includes("All queued messages sent"), "Missing final confirmation");
   });
 }
+
+for (const layout of ["voicetoggle", "localized"]) {
+  test("finds a formless composer without standard IDs in " + layout, async () => {
+    await openChat("/c/" + layout);
+    await add("List five countries");
+    await click("#start");
+    await waitForCount(1);
+    assert.deepEqual(await sent(), ["List five countries"]);
+    assert.deepEqual(await page("fixture.unintended"), []);
+    await page("fixture.finish()");
+    await until(async () => (await status()).includes("All queued messages sent"), "Queue did not finish");
+    assert.deepEqual(await sent(), ["List five countries"]);
+  });
+}
+
+async function waitForChooser() {
+  await until(async () => await control("#choose") &&
+    panel("#choose", "function () { return this.getClientRects().length > 0; }"),
+    "Expected a visible Choose message box button", 3000);
+}
+
+test("does not use a note editor and its generic submit button as a chat", async () => {
+  await openChat("/c/notes");
+  await add("Private prompt");
+  await click("#start");
+  await waitForChooser();
+  await delay(5000); // Past the normal settling interval, the unrelated editor must still be empty.
+  assert.deepEqual(await page("fixture.unintended"), []);
+  assert.deepEqual(await sent(), []);
+  assert.equal(await panel("#items", "function () { return this.children.length; }"), 1);
+});
+
+test("asks before using ambiguous editors and resumes after a trusted choice", async () => {
+  await openChat("/c/ambiguous");
+  await add("Chosen editor only");
+  await click("#start");
+  await waitForChooser();
+  assert.deepEqual(await sent(), []);
+  const choiceLabel = () => panel("#choose", "function () { return this.textContent; }");
+  await click("#choose");
+  assert.equal(await choiceLabel(), "Cancel selection");
+  await click("#choose");
+  assert.equal(await choiceLabel(), "Choose message box");
+  await click("#choose");
+  // A page script must not be able to pick the other editor on the user's behalf.
+  await page('document.querySelector("main .ProseMirror").click()');
+  assert.equal(await choiceLabel(), "Cancel selection");
+  const point = await page(`(() => {
+    const rect = document.querySelectorAll("main .ProseMirror")[1].getBoundingClientRect();
+    return { x: rect.x + 5, y: rect.y + rect.height / 2 };
+  })()`);
+  for (const type of ["mousePressed", "mouseReleased"]) {
+    await cdp("Input.dispatchMouseEvent", { type, ...point, button: "left", clickCount: 1 });
+  }
+  await waitForCount(1);
+  assert.deepEqual(await sent(), ["Chosen editor only"]);
+  assert.deepEqual(await page("fixture.unintended"), []);
+  assert.equal(await page("document.querySelector('main .ProseMirror').textContent"), "");
+  await page("fixture.finish()");
+  await until(async () => (await status()).includes("All queued messages sent"), "Queue did not finish after selection");
+  assert.deepEqual(await sent(), ["Chosen editor only"]);
+});
+
+test("the picker reaches an open shadow editor, preserves its draft and sends only after clearing", async () => {
+  await openChat("/c/shadow");
+  await page(`(() => {
+    const box = document.querySelector('[data-testid="composer"]');
+    const slot = document.createElement("div");
+    box.before(slot);
+    slot.attachShadow({mode:"open"}).append(box);
+    window.testEditor = box.firstElementChild;
+    fixture.draft("Keep my text");
+  })()`);
+  await add("Shadow editor");
+  await click("#start");
+  await waitForChooser();
+  await click("#choose");
+  const point = await page(`(() => {
+    const rect = testEditor.getBoundingClientRect();
+    return {x:rect.left+5,y:rect.top+8};
+  })()`);
+  for (const type of ["mousePressed","mouseReleased"]) {
+    await cdp("Input.dispatchMouseEvent", { type, ...point, button:"left", clickCount:1 });
+  }
+  await until(async () => (await status()).includes("draft"), "Draft in selected editor was missed", 2500);
+  assert.equal(await page("testEditor.textContent"), "Keep my text");
+  assert.deepEqual(await sent(), []);
+  await page('fixture.draft("")');
+  await waitForCount(1);
+  assert.deepEqual(await sent(), ["Shadow editor"]);
+  await page("fixture.finish()");
+  await until(async () => (await status()).includes("All queued messages sent"), "Missing final confirmation");
+});
+
+test("a wrapper test ID and nested dictation control do not hide the real Send button", async () => {
+  await openChat("/c/wrapper");
+  await page(`(() => {
+    const editor = document.querySelector("#prompt-textarea");
+    editor.removeAttribute("id");
+    editor.parentElement.removeAttribute("data-testid");
+    const wrapper = document.createElement("div");
+    wrapper.dataset.testid = "prompt-textarea";
+    editor.before(wrapper);
+    wrapper.append(editor);
+    const voice = document.createElement("button");
+    voice.dataset.testid = "dictation-button";
+    voice.textContent = "Dictate";
+    voice.onclick = () => fixture.unintended.push("voice");
+    wrapper.append(voice);
+    const stale = document.createElement("textarea");
+    stale.id = "prompt-textarea";
+    stale.style.opacity = 0;
+    stale.oninput = () => fixture.unintended.push("stale");
+    document.body.prepend(stale);
+  })()`);
+  await add("Visible editor");
+  await click("#start");
+  await waitForCount(1);
+  assert.deepEqual(await sent(), ["Visible editor"]);
+  assert.deepEqual(await page("fixture.unintended"), []);
+});
+
+test("removing the chosen editor never redirects the queue to the remaining editor", async () => {
+  await openChat("/c/ambiguous");
+  await add("Must not switch");
+  await click("#start");
+  await waitForChooser();
+  await click("#choose");
+  const point = await page(`(() => {
+    const rect = document.querySelectorAll("main .ProseMirror")[1].getBoundingClientRect();
+    return { x: rect.left + 5, y: rect.top + 5 };
+  })()`);
+  for (const type of ["mousePressed","mouseReleased"]) {
+    await cdp("Input.dispatchMouseEvent", {type, ...point, button:"left", clickCount:1});
+  }
+  await until(async () => (await status()).includes("Preparing"), "The choice was not recognized", 2500);
+  await page('document.querySelectorAll("main .ProseMirror")[1].remove()');
+  await waitForChooser();
+  await delay(4600);
+  assert.deepEqual(await page("fixture.unintended"), []);
+  assert.deepEqual(await sent(), []);
+});

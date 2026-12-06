@@ -11,6 +11,7 @@
   const legacy = location.pathname === "/c/legacy";
   const compact = location.pathname === "/c/compact";
   const contents = location.pathname === "/c/contents";
+  const layout = location.pathname.slice(3);
   const main = document.querySelector("main");
   const composer = document.createElement(legacy ? "form" : "div");
   composer.dataset.testid = "composer";
@@ -31,6 +32,41 @@
     decoy.className = "ProseMirror";
     decoy.textContent = "Unrelated editor";
     document.body.prepend(decoy);
+  }
+  const unintended = [];
+  if (["voicetoggle", "localized", "ambiguous", "notes"].includes(layout)) {
+    main.append(composer);
+    composer.removeAttribute("data-testid");
+    editor.removeAttribute("id");
+    send.removeAttribute("id");
+    send.dataset.testid = "send-button";
+    const sidebar = document.createElement("aside");
+    sidebar.innerHTML = '<div role="search"><div contenteditable="true" role="textbox" aria-label="Search"><br></div></div>';
+    sidebar.addEventListener("input", () => unintended.push("search"));
+    document.body.prepend(sidebar);
+    if (layout === "voicetoggle") {
+      send.id = "composer-submit-button";
+      send.dataset.testid = "voice-mode-button";
+      send.setAttribute("aria-label", "Start voice mode");
+      send.textContent = "Voice";
+      send.disabled = false;
+    } else if (layout === "localized") {
+      editor.removeAttribute("class");
+      editor.setAttribute("aria-label", "বার্তা লিখুন");
+      send.setAttribute("aria-label", "পাঠান");
+      send.textContent = "পাঠান";
+    } else if (layout === "ambiguous") {
+      const other = editor.cloneNode(true);
+      other.addEventListener("input", () => unintended.push("other"));
+      composer.prepend(other);
+    } else {
+      editor.setAttribute("aria-label", "Notes");
+      editor.addEventListener("input", () => unintended.push("notes"));
+      send.removeAttribute("data-testid");
+      send.removeAttribute("aria-label");
+      send.type = "submit";
+      send.textContent = "Save";
+    }
   }
   // Model a web app's global “type anywhere” shortcut, including capture-phase listeners.
   const intercepted = [];
@@ -70,10 +106,21 @@
   }
   editor.addEventListener("input", () => {
     clearTimeout(enableTimer);
-    send.disabled = true;
-    enableTimer = setTimeout(() => { send.disabled = !read().trim() || !!generation; }, legacy ? 0 : 850);
+    if (layout !== "voicetoggle") send.disabled = true;
+    enableTimer = setTimeout(() => {
+      if (layout === "voicetoggle") {
+        send.dataset.testid = "send-button";
+        send.setAttribute("aria-label", "Send message");
+        send.textContent = "Send";
+      }
+      send.disabled = !read().trim() || !!generation;
+    }, legacy ? 0 : 850);
   });
   send.addEventListener("click", () => {
+    if (send.dataset.testid === "voice-mode-button") {
+      unintended.push("voice");
+      return;
+    }
     const text = read();
     if (!text.trim() || generation) throw new Error("Unexpected or overlapping send");
     sent.push(text);
@@ -95,6 +142,7 @@
   });
   window.fixture = {
     sent,
+    unintended,
     intercepted,
     showPartialReply() { turn("assistant", "Partial reply"); },
     finish() {

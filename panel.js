@@ -1,5 +1,5 @@
 /* MIT — Message Queue for ChatGPT */
-globalThis.MessageQueue.createPanel = function createPanel(queue, route, editor) {
+globalThis.MessageQueue.createPanel = function createPanel(queue, route, editor, picker) {
   "use strict";
   const host = document.createElement("div");
   host.id = "message-queue-extension";
@@ -7,6 +7,7 @@ globalThis.MessageQueue.createPanel = function createPanel(queue, route, editor)
   shell.innerHTML = `
     <style>
       :host { all:initial; position:fixed; right:16px; bottom:16px; z-index:2147483000 }
+      :host(.picking) { top:16px; bottom:auto }
       [hidden] { display:none!important }
       button { display:flex; gap:10px; align-items:center; border:0; padding:10px 12px 10px 17px;
         background:#153a38; color:white; font:600 14px/20px system-ui,sans-serif;
@@ -75,6 +76,9 @@ globalThis.MessageQueue.createPanel = function createPanel(queue, route, editor)
       output { flex:1; overflow-wrap:anywhere; color:var(--muted); font-size:12px }
       output.running::before { content:""; display:inline-block; width:7px; height:7px; border-radius:50%;
         margin:0 6px 1px 0; background:var(--accent) }
+      #choose { margin-top:10px; color:var(--accent); background:var(--tint) }
+      #panel.picking header, #panel.picking .entry, #panel.picking #pending { display:none }
+      #panel.picking footer { margin:0; border:0; padding:0 }
       #pause { background:var(--tint); color:var(--accent) }
       @media(max-width:320px) { .actions span { display:none } .actions { justify-content:flex-end } footer { flex-wrap:wrap } }
     </style>
@@ -99,6 +103,7 @@ globalThis.MessageQueue.createPanel = function createPanel(queue, route, editor)
         <button id="start" class="primary">Start queue</button>
         <button id="pause" hidden>Pause</button>
       </footer>
+      <button id="choose" hidden>Choose message box</button>
     </section>`;
 
   const $ = id => root.getElementById(id);
@@ -132,7 +137,7 @@ globalThis.MessageQueue.createPanel = function createPanel(queue, route, editor)
   // Yield immediately when the user clicks outside or tabs away.
   document.addEventListener("focusin", event => {
     if (!writing || event.target === host) return;
-    if (event.target !== editor()) return releaseFocus();
+    if (!event.composedPath().includes(editor())) return releaseFocus();
     queueMicrotask(() => {
       if (writing && !frame.hidden && document.activeElement === event.target) {
         draft.focus({ preventScroll: true });
@@ -199,8 +204,9 @@ globalThis.MessageQueue.createPanel = function createPanel(queue, route, editor)
   let lastState = "";
   function render() {
     const path = route();
+    if (picker.active && (!queue.running || path !== queue.route || queue.status !== picker.missing)) picker.cancel();
     const list = JSON.stringify([queue.items, queue.phase === "ack", queue.uncertain]);
-    const state = JSON.stringify([list, path, queue.route, queue.running, queue.status, queue.phase]);
+    const state = JSON.stringify([list, path, queue.route, queue.running, queue.status, queue.phase, picker.active, picker.hint]);
     if (state === lastState) return;
     lastState = state;
     if (list !== lastList) {
@@ -214,7 +220,11 @@ globalThis.MessageQueue.createPanel = function createPanel(queue, route, editor)
     toggle.title = queue.status;
     $("pending").hidden = !count;
     $("count").textContent = "Up next · " + count;
-    $("status").textContent = !path && !count ? "Open a conversation or the ChatGPT home page."
+    host.classList.toggle("picking", picker.active);
+    $("panel").classList.toggle("picking", picker.active);
+    $("choose").hidden = !queue.running || queue.status !== picker.missing || path !== queue.route;
+    $("choose").textContent = picker.active ? "Cancel selection" : "Choose message box";
+    $("status").textContent = picker.active ? picker.hint : !path && !count ? "Open a conversation or the ChatGPT home page."
       : count && path !== queue.route && queue.phase !== "ack" && !queue.uncertain
         ? "Return to the original chat to continue." : queue.status;
     $("status").classList.toggle("running", queue.running);
@@ -240,7 +250,8 @@ globalThis.MessageQueue.createPanel = function createPanel(queue, route, editor)
     if (event.key === "Tab") releaseFocus();
     if (event.key === "Escape") {
       event.preventDefault();
-      if (!$("confirm").hidden) confirmClear(false);
+      if (picker.active) { picker.cancel(); render(); }
+      else if (!$("confirm").hidden) confirmClear(false);
       else open(false);
     }
     if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && root.activeElement === draft) {
@@ -253,6 +264,11 @@ globalThis.MessageQueue.createPanel = function createPanel(queue, route, editor)
     queue.start(route());
     render();
     draft.focus({ preventScroll: true });
+  };
+  $("choose").onclick = () => {
+    if (picker.active) picker.cancel();
+    else picker.start();
+    render();
   };
   $("pause").onclick = () => {
     queue.pause();

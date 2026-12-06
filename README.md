@@ -26,6 +26,16 @@ Keep writing while ChatGPT is busy. Add follow-up messages to the queue panel an
 - **Conservative:** never automatically retries an uncertain submission.
 - **Lightweight:** no API keys, server, tracking or extra permissions.
 
+## If the queue cannot find the message box
+
+Version **1.2.0** recognizes more editor layouts, including ones with a Voice button that changes to Send as you type. If you see **Choose message box**, you can connect the editor yourself.
+
+1. Click **Choose message box**. The queue moves to the top of the page.
+2. Click inside the text area where you normally write to ChatGPT. Leave it empty.
+3. The queue resumes automatically after checking the conversation. If you already have a draft, it waits until you send or clear it.
+
+Press **Esc** or **Cancel selection** to go back. The choice stays in this tab while the queue runs. If the selected field disappears, choose it again. An unrecognized Send control pauses the queue so you can review the draft.
+
 ## 🖥️ The queue panel
 
 <p align="center"><img src="assets/queue.png" width="388" alt="Message queue with its own draft, three pending prompts, reorder controls and Start queue button"></p>
@@ -78,7 +88,7 @@ Runs only on `https://chatgpt.com/*` using the visible page and native Send butt
 | ChatGPT is generating | Waits. |
 | Existing draft, detected attachment or open dialog | Waits and shows what is blocking it. |
 | Conversation history not detected | Scroll to the latest reply so the page can load it. |
-| ChatGPT’s message box was not found | Open the conversation and check that its message box is visible. |
+| The queue can’t identify the editor | Click **Choose message box**, then click inside ChatGPT’s message box. |
 | Another conversation opens | Pauses and retains the original queue. |
 | Unconfirmed send | Pauses for manual review; never automatically retries. |
 | Reply cannot be verified | Pauses for review. |
@@ -102,7 +112,7 @@ node --test
 node --check content.js
 ```
 
-The unit tests cover sending in order, reply detection, pausing, navigation, uncertain sends and blocked states. The Chrome integration tests use the DevTools Protocol and a local composer fixture. They exercise keyboard capture, paste, Bengali text composition, cursor position during sends, queue controls, messages wrapped in `display: contents`, and rich-text editors without a fixed ID. With Node.js 22 or newer and Chrome for Testing installed, run:
+The unit tests cover sending in order, reply detection, pausing, navigation, uncertain sends and blocked states. The Chrome integration tests use the DevTools Protocol and a local composer fixture. They exercise keyboard capture, paste, Bengali text composition, cursor position during sends, queue controls, messages wrapped in `display: contents`, rich-text editors without a fixed ID, localized controls, voice mode, and manual selection among multiple editors. With Node.js 22 or newer and Chrome for Testing installed, run:
 
 ```bash
 CHROME_BIN=/path/to/chrome node --test tests/chrome.integration.mjs
