@@ -16,37 +16,30 @@ A tiny, free, open-source Chrome extension for queuing follow-up prompts in the 
 
 ## ✨ Why use it?
 
-Keep writing while ChatGPT is busy. Add follow-up messages to a small queue panel, press **Start**, and let it submit each prompt in order after observing the previous reply finish.
+Keep writing while ChatGPT is busy. Add follow-up messages to the queue panel and press **Start queue**. Each prompt waits for the previous reply to finish.
 
 - **Queue multiple messages:** including multiline text.
 - **Start from the home page:** queue your first prompt and follow-ups together.
 - **Send sequentially:** first in, first out.
-- **Stay in control:** start, pause, remove or clear.
+- **Stay in control:** start, pause, reorder, remove or clear.
 - **Conversation-aware:** pauses when you navigate to a different chat.
 - **Conservative:** never automatically retries an uncertain submission.
 - **Lightweight:** no API keys, server, tracking or extra permissions.
 
-## 🖥️ A simple interface
+## 🖥️ The queue panel
 
-```text
-┌──────────────────────────────────┐
-│ Message queue              Close │
-│ Write now. Send one at a time.   │
-│ ┌──────────────────────────────┐ │
-│ │ Type your next message...    │ │
-│ └──────────────────────────────┘ │
-│          + Add to queue          │
-│                                  │
-│ Waiting for ChatGPT to finish... │
-│ 1. Explain the first step      × │
-│ 2. Give me an example          × │
-│ 3. Summarize the answer        × │
-│                                  │
-│       Start    Pause    Clear    │
-└──────────────────────────────────┘
-```
+<p align="center"><img src="assets/queue.png" width="388" alt="Message queue with its own draft, three pending prompts, reorder controls and Start queue button"></p>
 
-*Illustration of the in-page panel, opened from the Queue button.*
+Click **Queue** to place the cursor in its own editor. You can keep drafting while earlier prompts are sent. Click the ChatGPT composer whenever you want to type there instead.
+
+| Action | Shortcut or control |
+| --- | --- |
+| Insert a line break | **Enter** |
+| Add the draft to the queue | **Ctrl + Enter** on Windows or Linux, **⌘ + Enter** on macOS |
+| Minimize and keep the draft | **Esc** or **−** |
+| Move a pending prompt earlier | **↑** next to the prompt |
+| Remove a pending prompt | **×** next to the prompt |
+| Clear pending prompts | **Clear** then **Clear all** |
 
 ## 🚀 Install in Chrome
 
@@ -59,11 +52,11 @@ No command line or build tools needed.
 | 3 | Open `chrome://extensions/` in Chrome. |
 | 4 | Turn on **Developer mode** (top right). |
 | 5 | Click **Load unpacked** and select the folder containing `manifest.json`. |
-| 6 | Open or refresh [ChatGPT](https://chatgpt.com/). Look for **Queue (0)** at the bottom right. |
+| 6 | Open or refresh [ChatGPT](https://chatgpt.com/). Look for **Queue** at the bottom right. |
 
 This is a Manifest V3 unpacked extension, not a Chrome Web Store listing.
 
-**Updating an existing installation?** Replace the files in the folder you originally loaded, click **Reload** on the extension card at `chrome://extensions/`, and refresh your ChatGPT tab. Finish or copy any pending prompts before refreshing.
+**Updating an existing installation?** Copy any pending prompts and unfinished draft first. Extract the new ZIP and replace the files in the folder you originally loaded, including `panel.js`. Click **Reload** on the extension card at `chrome://extensions/`, then refresh your ChatGPT tab.
 
 ## 📝 How to use
 
@@ -71,8 +64,8 @@ This is a Manifest V3 unpacked extension, not a Chrome Web Store listing.
 2. Click **Queue** and type your next prompt.
 3. Press **Add to queue** (or **Ctrl + Enter** / **Cmd + Enter**).
 4. Add as many follow-up prompts as needed.
-5. Press **Start**. The queue sends the first prompt from an empty new chat. For follow-ups, it waits for the latest reply to finish and the composer to be empty.
-6. Use **Pause**, **×** to remove a pending message, or **Clear**.
+5. Press **Start queue**. The queue sends the first prompt from an empty new chat. For follow-ups, it waits for the latest reply to finish and the composer to be empty.
+6. Use **Pause** to stop sending new prompts. You can still add and reorder messages while paused.
 
 **Example:** Queue “Explain this simply,” then “Give three examples,” then “Summarize the answer.” They are submitted one at a time.
 
@@ -107,7 +100,7 @@ node --test
 node --check content.js
 ```
 
-The unit tests cover sending in order, reply detection, pausing, navigation, uncertain sends and blocked states. The Chrome integration tests use the DevTools Protocol and a local composer fixture. With Node.js 22 or newer and Chrome for Testing installed, run:
+The unit tests cover sending in order, reply detection, pausing, navigation, uncertain sends and blocked states. The Chrome integration tests use the DevTools Protocol and a local composer fixture. They exercise keyboard capture, paste, Bengali text composition, cursor position during sends, and queue controls. With Node.js 22 or newer and Chrome for Testing installed, run:
 
 ```bash
 CHROME_BIN=/path/to/chrome node --test tests/chrome.integration.mjs
@@ -118,7 +111,8 @@ Set `CHROME_TEST_INJECT=1` to run the same content scripts in an isolated DevToo
 ```text
 manifest.json        Chrome configuration
 queue.js             Queue state machine
-content.js           In-page UI and DOM adapter
+panel.js             Queue editor, focus handling and controls
+content.js           ChatGPT composer and conversation detection
 tests/               Unit tests and local Chrome fixture
 LICENSE              MIT license
 ```

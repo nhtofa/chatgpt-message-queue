@@ -18,6 +18,15 @@
   document.body.append(composer);
   const editor = composer.firstElementChild;
   const send = editor.nextElementSibling;
+  // Model a web app's global “type anywhere” shortcut, including capture-phase listeners.
+  const intercepted = [];
+  function focusComposer(event) {
+    if (event.target.matches?.("textarea, input, [contenteditable=true]")) return;
+    intercepted.push(event.type);
+    editor.focus();
+  }
+  window.addEventListener("keydown", focusComposer, true);
+  document.addEventListener("paste", focusComposer, true);
   // The rich-text fixture submits editor paragraphs joined by plain-text line breaks.
   const read = () => legacy ? editor.value
     : editor.children.length ? Array.from(editor.children, paragraph => paragraph.textContent).join("\n")
@@ -50,6 +59,7 @@
     const text = read();
     if (!text.trim() || generation) throw new Error("Unexpected or overlapping send");
     sent.push(text);
+    if (location.pathname === "/c/refocus") setTimeout(() => editor.focus(), 50);
     if (legacy) editor.value = "";
     else editor.innerHTML = "<p><br></p>";
     send.disabled = true;
@@ -67,6 +77,7 @@
   });
   window.fixture = {
     sent,
+    intercepted,
     showPartialReply() { turn("assistant", "Partial reply"); },
     finish() {
       if (!generation) throw new Error("Nothing is generating");

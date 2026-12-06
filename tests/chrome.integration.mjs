@@ -117,7 +117,12 @@ async function control(selector) {
   const host = html?.children?.find(node => node.attributes?.includes("message-queue-extension"));
   const shadowRoot = host?.shadowRoots?.[0];
   if (!shadowRoot) return 0;
-  const { nodeId } = await cdp("DOM.querySelector", { nodeId: shadowRoot.nodeId, selector });
+  const frame = shadowRoot.children?.find(node => node.nodeName === "IFRAME");
+  const frameHtml = frame?.contentDocument?.children?.find(node => node.nodeName === "HTML");
+  const body = frameHtml?.children?.find(node => node.nodeName === "BODY");
+  const scope = selector === "#toggle" ? shadowRoot : body?.shadowRoots?.[0];
+  if (!scope) return 0;
+  const { nodeId } = await cdp("DOM.querySelector", { nodeId: scope.nodeId, selector });
   return nodeId;
 }
 
@@ -170,6 +175,48 @@ async function add(text) {
 }
 const sent = () => page("fixture.sent");
 const status = () => panel("#status", "function () { return this.textContent; }");
+const draft = () => panel("#draft", "function () { return this.value; }");
+const draftFocused = () => panel("#draft", "function () { return this.getRootNode().activeElement === this && this.ownerDocument.hasFocus(); }");
+async function press(key, modifiers = 0) {
+  const text = key === "Enter" ? "\r" : key.length === 1 ? key : "";
+  const code = key === "Enter" ? 13 : key === "Escape" ? 27 : key.toUpperCase().charCodeAt(0);
+  const event = { key, modifiers, windowsVirtualKeyCode: code };
+  await cdp("Input.dispatchKeyEvent", { type: "keyDown", ...event, text });
+  await cdp("Input.dispatchKeyEvent", { type: "keyUp", ...event });
+}
+
+test("page shortcuts cannot redirect typing, Enter or Ctrl+Enter from the queue", async () => {
+  await openChat("/c/typing");
+  await click("#draft");
+  await press("a");
+  await press("b");
+  await press("Enter");
+  await press("c");
+  assert.deepEqual(await page("fixture.intercepted"), []);
+  assert.equal(await draft(), "ab\nc");
+  assert.equal(await page("document.querySelector('#prompt-textarea').textContent"), "");
+  await press("Enter", 2);
+  assert.equal(await draft(), "");
+  assert.equal(await panel("#items", "function () { return this.children.length; }"), 1);
+  assert.equal(await draftFocused(), true);
+  assert.deepEqual(await sent(), []);
+});
+
+test("automatic submission preserves an unfinished draft, focus and caret", async () => {
+  await openChat("/c/refocus");
+  await add("Queued");
+  await click("#start");
+  assert.equal(await draftFocused(), true, "Starting the queue should leave the editor ready to type");
+  await cdp("Input.insertText", { text: "ac" });
+  await panel("#draft", "function () { this.setSelectionRange(1, 1); }");
+  await waitForCount(1);
+  await delay(200);
+  assert.equal(await draftFocused(), true);
+  await press("b");
+  assert.equal(await draft(), "abc");
+  assert.deepEqual(await sent(), ["Queued"]);
+  assert.equal(await page("document.querySelector('#prompt-textarea').textContent"), "");
+});
 const waitForCount = async count => {
   try {
     return await until(async () => (await sent()).length === count, "Timed out waiting for a send");
@@ -239,4 +286,72 @@ test("a new chat keeps the remaining queue after its URL changes", async () => {
   assert.deepEqual(await sent(), ["First prompt", "Follow-up"]);
   await page("fixture.finish()");
   await until(async () => (await status()).includes("All queued messages sent"), "Queue did not finish");
+});
+
+test("paste stays in the queue and minimizing preserves the draft", async () => {
+  await openChat("/c/paste");
+  assert.equal(await draftFocused(), true);
+  await cdp("Browser.grantPermissions", {
+    origin, permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"]
+  });
+  const { exceptionDetails } = await cdp("Runtime.evaluate", {
+    expression: 'navigator.clipboard.writeText("বাংলা\\nNext line")', awaitPromise: true
+  });
+  assert.equal(exceptionDetails, undefined);
+  await cdp("Input.dispatchKeyEvent", {
+    type: "rawKeyDown", modifiers: 2, key: "v", code: "KeyV", windowsVirtualKeyCode: 86, commands: ["Paste"]
+  });
+  await cdp("Input.dispatchKeyEvent", { type: "keyUp", key: "v", code: "KeyV" });
+  await until(async () => (await draft()) === "বাংলা\nNext line", "Clipboard text did not reach the queue", 1600);
+  await press("Escape");
+  assert.equal(await panel("#toggle", "function () { return this.hidden; }"), false);
+  await click("#toggle");
+  assert.equal(await draft(), "বাংলা\nNext line");
+  assert.deepEqual(await page("fixture.intercepted"), []);
+  assert.equal(await page("document.querySelector('#prompt-textarea').textContent"), "");
+});
+
+test("composing text stays editable until composition ends", async () => {
+  await openChat("/c/input");
+  await cdp("Input.imeSetComposition", { text: "বাংলা", selectionStart: 5, selectionEnd: 5 });
+  assert.equal(await draft(), "বাংলা");
+  assert.equal(await panel("#add", "function () { return this.disabled; }"), true);
+  await cdp("Input.insertText", { text: "বাংলা" });
+  assert.equal(await draft(), "বাংলা");
+  assert.equal(await panel("#add", "function () { return this.disabled; }"), false);
+  await click("#add");
+  assert.equal(await draftFocused(), true);
+  assert.equal(await panel(".prompt", "function () { return this.textContent; }"), "বাংলা");
+  assert.deepEqual(await page("fixture.intercepted"), []);
+});
+
+test("reorder, remove, cancel clear and confirm clear keep the unsaved draft", async () => {
+  await openChat("/c/manage");
+  await add("Compare these two ideas");
+  await add("Write a short summary");
+  await add("List next steps");
+  await cdp("Input.insertText", { text: "Keep my draft" });
+  const order = () => panel("#items", "function () { return [...this.querySelectorAll('.prompt')].map(el => el.textContent); }");
+  await click('[aria-label="Move message 2 up"]');
+  await click('[aria-label="Remove message 3"]');
+  assert.deepEqual(await order(), ["Write a short summary", "Compare these two ideas"]);
+  await click("#clear");
+  await click("#clear");
+  assert.equal((await order()).length, 2);
+  await click("#clear");
+  await click("#confirm");
+  assert.deepEqual(await order(), []);
+  assert.equal(await draft(), "Keep my draft");
+});
+
+test("clicking the native composer releases queue focus", async () => {
+  await openChat("/c/legacy");
+  await cdp("Input.insertText", { text: "Queue draft" });
+  const point = await page('(() => { const r=document.querySelector("textarea").getBoundingClientRect(); return { x:r.x+5, y:r.y+5 }; })()');
+  for (const type of ["mousePressed","mouseReleased"]) {
+    await cdp("Input.dispatchMouseEvent", { type, ...point, button:"left", clickCount:1 });
+  }
+  await press("x");
+  assert.equal(await page('document.querySelector("textarea").value'), "x");
+  assert.equal(await draft(), "Queue draft");
 });

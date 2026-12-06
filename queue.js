@@ -5,6 +5,11 @@
   const signature = s => JSON.stringify([s.route,s.users,s.assistants,s.replyId,s.reply,s.lastUser]);
   const newChat = s => s.route === "/" && s.users === 0 && s.assistants === 0;
   const canSubmit = s => newChat(s) || (s.users > 0 && s.hasReply && !!norm(s.reply));
+  function composerBlocker(s) {
+    if (s.blocked) return "Close the dialog or remove attachments to continue.";
+    if (!s.ready) return s.composerStatus || "Waiting for an empty composer.";
+    return "";
+  }
   class Queue {
     constructor({settle=4000,ackTimeout=20000,replyTimeout=3600000}={}){
       Object.assign(this,{settle,ackTimeout,replyTimeout,items:[],route:null,running:false,
@@ -17,6 +22,13 @@
       if(this.route!==route){this.status="Return to the original conversation.";return false;}
       this.items.push(String(text).trim());
       if(!this.running && !this.uncertain && this.phase==="idle") this.status="Ready. Press Start.";
+      return true;
+    }
+    moveUp(i) {
+      if (!Number.isInteger(i) || i < 1 || i >= this.items.length) return false;
+      if (i === 1 && (this.phase === "ack" || this.uncertain)) return false;
+      [this.items[i - 1], this.items[i]] = [this.items[i], this.items[i - 1]];
+      this.stable = null;
       return true;
     }
     remove(i){
@@ -78,10 +90,15 @@
           this.halt("Reply not verified. Review the conversation before restarting.");return;
         }
         const newReply=s.assistants>f.assistants || (s.replyId && s.replyId!==f.replyId);
-        if(!newReply || !s.hasReply || !norm(s.reply) || s.busy || s.blocked || !s.ready){
-          this.stable=null;this.status=this.running?"Waiting for the reply to finish...":"Paused; monitoring the last reply.";return;
+        const waiting = !newReply || !s.hasReply || !norm(s.reply) || s.busy
+          ? "Waiting for the reply to finish…" : composerBlocker(s);
+        if(waiting){
+          this.stable=null;this.status=this.running?waiting:"Paused. Monitoring the last reply.";return;
         }
-        if(!this.settled(s,now)) return;
+        if(!this.settled(s,now)){
+          this.status=this.running?"Checking that the reply has finished…":"Paused. Monitoring the last reply.";
+          return;
+        }
         this.phase="idle";this.flight=null;
         if(!this.items.length){this.running=false;this.route=null;this.stable=null;this.status="All queued messages sent.";}
         else this.status=this.running?"Reply finished. Preparing the next message.":"Paused. Press Start.";
@@ -89,14 +106,15 @@
       }
       if(!this.running || !this.items.length) return;
       if(s.error){this.halt("ChatGPT shows an error. Resolve it before restarting.");return;}
-      const waiting = s.busy ? "Waiting for ChatGPT to finish..."
-        : s.blocked ? "Close the dialog or remove attachments to continue."
-        : !s.ready ? s.composerStatus || "Waiting for an empty composer."
-        : !canSubmit(s) ? "Waiting for the latest reply to finish..." : "";
+      const waiting = s.busy ? "Waiting for ChatGPT to finish…"
+        : composerBlocker(s) || (!canSubmit(s) ? "Waiting for the latest reply to finish…" : "");
       if(waiting){
         this.stable=null;this.status=waiting;return;
       }
-      if(!this.settled(s,now)) return;
+      if(!this.settled(s,now)){
+        this.status="Preparing the next message…";
+        return;
+      }
       this.stable=null;
       this.flight={text:this.items[0],users:s.users,assistants:s.assistants,replyId:s.replyId,sent:now,fromHome:newChat(s)};
       this.phase="ack";this.locked=true;this.status="Submitting one message...";

@@ -106,3 +106,33 @@ test("a new chat send pauses if the opened conversation contains an unrelated fi
   assert.equal(q.uncertain, true);
   assert.deepEqual(q.items, ["First", "Second"]);
 });
+
+test("reordering protects a message awaiting confirmation or review", async () => {
+  const { q, step } = setup();
+  q.add("Third", route);
+  assert.equal(q.moveUp(2), true);
+  assert.deepEqual(q.items, ["First", "Third", "Second"]);
+  await step(0);
+  await step(100);
+  assert.equal(q.moveUp(1), false);
+  assert.equal(q.moveUp(2), true);
+  await step(601);
+  assert.equal(q.moveUp(1), false);
+  assert.deepEqual(q.items, ["First", "Second", "Third"]);
+});
+
+test("a finished reply and a draft show what is blocking the next prompt", async () => {
+  const { q, step } = setup();
+  await step(0);
+  await step(100);
+  await step(150, answer);
+  await step(200, { ...answer, ready: false, composerStatus: "Clear your draft." });
+  assert.equal(q.status, "Clear your draft.");
+});
+
+test("clearing a draft dismisses the blocker while the conversation settles", async () => {
+  const { q, step } = setup();
+  await step(0, { ready: false, composerStatus: "Clear your draft." });
+  await step(50);
+  assert.doesNotMatch(q.status, /draft/i);
+});
