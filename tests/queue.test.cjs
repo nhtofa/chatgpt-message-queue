@@ -73,3 +73,36 @@ test("multiline text retained; empty/new-chat input rejected",()=>{
   const q=new Queue();assert.equal(q.add(" ",route),false);assert.equal(q.add("Hello",null),false);
   assert.equal(q.add("Line one\nLine two",route),true);assert.equal(q.items[0],"Line one\nLine two");q.clear();assert.equal(q.route,null);
 });
+
+test("a new chat sends only from an empty home page and adopts its confirmed conversation", async () => {
+  const q = new Queue({ settle: 100 });
+  const home = { route: "/", users: 0, assistants: 0, replyId: "", reply: "", lastUser: "", hasReply: false };
+  const calls = [];
+  const send = async text => { calls.push(text); return { clicked: true }; };
+
+  q.add("First", "/");
+  q.add("Second", "/");
+  assert.equal(q.start("/"), true);
+  await q.tick(view(home), send, 0);
+  await q.tick(view(home), send, 100);
+  assert.deepEqual(calls, ["First"]);
+
+  await q.tick(view({ ...home, users: 1, lastUser: "First" }), send, 200);
+  assert.deepEqual(q.items, ["First", "Second"]);
+  await q.tick(view({ ...home, route, users: 1, lastUser: "First", busy: true }), send, 300);
+  assert.equal(q.route, route);
+  assert.deepEqual(q.items, ["Second"]);
+  assert.equal(q.phase, "reply");
+});
+
+test("a new chat send pauses if the opened conversation contains an unrelated first message", async () => {
+  const q = new Queue({ settle: 0 });
+  q.add("First", "/");
+  q.add("Second", "/");
+  q.start("/");
+  await q.tick(view({ route: "/", users: 0, assistants: 0, hasReply: false }), async () => ({ clicked: true }), 0);
+  await q.tick(view({ users: 1, lastUser: "Unrelated" }), () => assert.fail("Unexpected send"), 100);
+  assert.equal(q.running, false);
+  assert.equal(q.uncertain, true);
+  assert.deepEqual(q.items, ["First", "Second"]);
+});

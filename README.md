@@ -19,6 +19,7 @@ A tiny, free, open-source Chrome extension for queuing follow-up prompts in the 
 Keep writing while ChatGPT is busy. Add follow-up messages to a small queue panel, press **Start**, and let it submit each prompt in order after observing the previous reply finish.
 
 - **Queue multiple messages:** including multiline text.
+- **Start from the home page:** queue your first prompt and follow-ups together.
 - **Send sequentially:** first in, first out.
 - **Stay in control:** start, pause, remove or clear.
 - **Conversation-aware:** pauses when you navigate to a different chat.
@@ -62,13 +63,15 @@ No command line or build tools needed.
 
 This is a Manifest V3 unpacked extension, not a Chrome Web Store listing.
 
+**Updating an existing installation?** Replace the files in the folder you originally loaded, click **Reload** on the extension card at `chrome://extensions/`, and refresh your ChatGPT tab. Finish or copy any pending prompts before refreshing.
+
 ## 📝 How to use
 
-1. Open an existing ChatGPT conversation. In a new chat, send the first message normally.
+1. Open the ChatGPT home page or an existing conversation.
 2. Click **Queue** and type your next prompt.
 3. Press **Add to queue** (or **Ctrl + Enter** / **Cmd + Enter**).
 4. Add as many follow-up prompts as needed.
-5. Press **Start**. The queue waits for a finished reply and an empty composer.
+5. Press **Start**. The queue sends the first prompt from an empty new chat. For follow-ups, it waits for the latest reply to finish and the composer to be empty.
 6. Use **Pause**, **×** to remove a pending message, or **Clear**.
 
 **Example:** Queue “Explain this simply,” then “Give three examples,” then “Summarize the answer.” They are submitted one at a time.
@@ -80,7 +83,7 @@ Runs only on `https://chatgpt.com/*` using the visible page and native Send butt
 | Situation | Behavior |
 | --- | --- |
 | ChatGPT is generating | Waits. |
-| Existing draft, detected attachment or open dialog | Waits. |
+| Existing draft, detected attachment or open dialog | Waits and shows what is blocking it. |
 | Another conversation opens | Pauses and retains the original queue. |
 | Unconfirmed send | Pauses for manual review; never automatically retries. |
 | Reply cannot be verified | Pauses for review. |
@@ -88,7 +91,7 @@ Runs only on `https://chatgpt.com/*` using the visible page and native Send butt
 
 ## ⚠️ Good to know
 
-- Text prompts only; start in an existing chat. Keep its tab open.
+- Use text prompts and keep the ChatGPT tab open.
 - Pause does not cancel a message already submitted.
 - Background tabs can be throttled. This is not a background service.
 - The extension infers reply completion from the web UI. ChatGPT may change its HTML, controls, language or tool-approval flows; these can delay sending or cause detection to fail. Review your prompts and avoid interacting with the native composer during automatic sending. Completion detection is not guaranteed.
@@ -100,17 +103,23 @@ Runs only on `https://chatgpt.com/*` using the visible page and native Send butt
 No dependencies or build process. With Node.js installed:
 
 ```bash
-node --test tests/queue.test.cjs
+node --test
 node --check content.js
 ```
 
-Offline tests cover FIFO, reply waiting, pause, navigation, uncertain sends and blocked states. They do not prove live ChatGPT compatibility.
+The unit tests cover sending in order, reply detection, pausing, navigation, uncertain sends and blocked states. The Chrome integration tests use the DevTools Protocol and a local composer fixture. With Node.js 22 or newer and Chrome for Testing installed, run:
+
+```bash
+CHROME_BIN=/path/to/chrome node --test tests/chrome.integration.mjs
+```
+
+Set `CHROME_TEST_INJECT=1` to run the same content scripts in an isolated DevTools world if you use Chrome Headless Shell. The tests run entirely on the local fixture with synthetic prompts.
 
 ```text
 manifest.json        Chrome configuration
 queue.js             Queue state machine
 content.js           In-page UI and DOM adapter
-tests/               Offline queue tests
+tests/               Unit tests and local Chrome fixture
 LICENSE              MIT license
 ```
 

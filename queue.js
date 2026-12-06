@@ -3,6 +3,8 @@
   "use strict";
   const norm = x => String(x || "").replace(/\s+/g," ").trim();
   const signature = s => JSON.stringify([s.route,s.users,s.assistants,s.replyId,s.reply,s.lastUser]);
+  const newChat = s => s.route === "/" && s.users === 0 && s.assistants === 0;
+  const canSubmit = s => newChat(s) || (s.users > 0 && s.hasReply && !!norm(s.reply));
   class Queue {
     constructor({settle=4000,ackTimeout=20000,replyTimeout=3600000}={}){
       Object.assign(this,{settle,ackTimeout,replyTimeout,items:[],route:null,running:false,
@@ -10,7 +12,7 @@
     }
     add(text,route){
       if(!norm(text)) return false;
-      if(!route){this.status="Open an existing conversation first.";return false;}
+      if(!route){this.status="Open a ChatGPT conversation or the home page first.";return false;}
       if(!this.items.length && this.phase==="idle") this.route=route;
       if(this.route!==route){this.status="Return to the original conversation.";return false;}
       this.items.push(String(text).trim());
@@ -49,18 +51,26 @@
     }
     async tick(s,send,now=Date.now()){
       if(this.locked || (!this.running && this.phase==="idle")) return;
-      if(s.route!==this.route){
-        this.halt(this.phase==="ack"?"Conversation changed. Verify the first message before removing it.":"Conversation changed. Queue paused; return to the original chat.",this.phase==="ack");return;
-      }
       if(this.phase==="ack"){
         const f=this.flight;
-        if(s.users===f.users+1 && norm(s.lastUser)===norm(f.text)){
+        const confirmed=s.users===f.users+1 && norm(s.lastUser)===norm(f.text);
+        if(f.fromHome && s.route && s.route!=="/" && !f.destination && (s.users===0 || confirmed)){
+          f.destination=s.route;
+        }
+        if(s.route!==this.route && s.route!==f.destination){
+          this.halt("Conversation changed. Verify the first message before removing it.",true);return;
+        }
+        if(confirmed && (!f.fromHome || s.route===f.destination)){
+          this.route=s.route;
           this.items.shift();this.phase="reply";f.accepted=now;f.expected=s.users;this.stable=null;
           this.status="Message sent. Waiting for its reply.";
-        }else if(s.users!==f.users || s.error || now-f.sent>=this.ackTimeout){
+        }else if((s.users!==f.users && !confirmed) || s.error || now-f.sent>=this.ackTimeout){
           this.halt("Send not confirmed. Check the chat and remove the first item before restarting. No automatic retry.",true);
         }
         return;
+      }
+      if(s.route!==this.route){
+        this.halt("Conversation changed. Queue paused. Return to the original chat.");return;
       }
       if(this.phase==="reply"){
         const f=this.flight;
@@ -72,19 +82,23 @@
           this.stable=null;this.status=this.running?"Waiting for the reply to finish...":"Paused; monitoring the last reply.";return;
         }
         if(!this.settled(s,now)) return;
-        this.phase="idle";this.flight=null;this.stable=null;
-        if(!this.items.length){this.running=false;this.route=null;this.status="All queued messages sent.";}
+        this.phase="idle";this.flight=null;
+        if(!this.items.length){this.running=false;this.route=null;this.stable=null;this.status="All queued messages sent.";}
         else this.status=this.running?"Reply finished. Preparing the next message.":"Paused. Press Start.";
         return;
       }
       if(!this.running || !this.items.length) return;
       if(s.error){this.halt("ChatGPT shows an error. Resolve it before restarting.");return;}
-      if(!s.ready || s.busy || s.blocked || !s.hasReply || !norm(s.reply) || s.users<1){
-        this.stable=null;this.status=s.busy?"Waiting for ChatGPT to finish...":"Waiting for a finished reply and empty composer.";return;
+      const waiting = s.busy ? "Waiting for ChatGPT to finish..."
+        : s.blocked ? "Close the dialog or remove attachments to continue."
+        : !s.ready ? s.composerStatus || "Waiting for an empty composer."
+        : !canSubmit(s) ? "Waiting for the latest reply to finish..." : "";
+      if(waiting){
+        this.stable=null;this.status=waiting;return;
       }
       if(!this.settled(s,now)) return;
       this.stable=null;
-      this.flight={text:this.items[0],users:s.users,assistants:s.assistants,replyId:s.replyId,sent:now};
+      this.flight={text:this.items[0],users:s.users,assistants:s.assistants,replyId:s.replyId,sent:now,fromHome:newChat(s)};
       this.phase="ack";this.locked=true;this.status="Submitting one message...";
       try{
         const result=await send(this.flight.text,()=>this.running && this.route===s.route,s);
@@ -94,6 +108,6 @@
       finally{this.locked=false;}
     }
   }
-  if(typeof module!=="undefined" && module.exports) module.exports={Queue,norm};
-  else root.MessageQueue={Queue,norm};
+  if(typeof module!=="undefined" && module.exports) module.exports={Queue,norm,canSubmit};
+  else root.MessageQueue={Queue,norm,canSubmit};
 })(globalThis);

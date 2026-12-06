@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Message Queue for ChatGPT",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Queue follow-up prompts and submit them one at a time.",
   "content_scripts": [
     {

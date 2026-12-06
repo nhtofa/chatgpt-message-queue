@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Local composer fixture</title>
+<style>
+  form, [data-testid="composer"] { max-width: 520px; margin: 20px; }
+  #prompt-textarea { min-height: 2em; min-width: 20em; border: 1px solid; white-space: pre-wrap; }
+</style>
+<main></main>
+<script>
+  const legacy = location.pathname === "/c/legacy";
+  const main = document.querySelector("main");
+  const composer = document.createElement(legacy ? "form" : "div");
+  composer.dataset.testid = "composer";
+  composer.innerHTML = legacy
+    ? '<textarea id="prompt-textarea"></textarea><button type="button" data-testid="send-button">Send</button>'
+    : '<div id="prompt-textarea" contenteditable="true" class="ProseMirror" role="textbox"><p><br></p></div><button type="button" id="composer-submit-button" aria-label="Send message" disabled>Send</button>';
+  document.body.append(composer);
+  const editor = composer.firstElementChild;
+  const send = editor.nextElementSibling;
+  // The rich-text fixture submits editor paragraphs joined by plain-text line breaks.
+  const read = () => legacy ? editor.value
+    : editor.children.length ? Array.from(editor.children, paragraph => paragraph.textContent).join("\n")
+    : editor.textContent;
+  const sent = [];
+  let generation;
+  let turnCount = 0;
+  let enableTimer;
+  function turn(role, text) {
+    const section = document.createElement("section");
+    section.dataset.turn = role;
+    section.dataset.testid = "conversation-turn-" + ++turnCount;
+    const body = document.createElement("div");
+    body.dataset.messageAuthorRole = role;
+    body.dataset.messageId = "message-" + turnCount;
+    body.textContent = text;
+    section.append(body);
+    main.append(section);
+  }
+  if (location.pathname !== "/") {
+    turn("user", "Earlier prompt");
+    turn("assistant", "Earlier reply");
+  }
+  editor.addEventListener("input", () => {
+    clearTimeout(enableTimer);
+    send.disabled = true;
+    enableTimer = setTimeout(() => { send.disabled = !read().trim() || !!generation; }, legacy ? 0 : 850);
+  });
+  send.addEventListener("click", () => {
+    const text = read();
+    if (!text.trim() || generation) throw new Error("Unexpected or overlapping send");
+    sent.push(text);
+    if (legacy) editor.value = "";
+    else editor.innerHTML = "<p><br></p>";
+    send.disabled = true;
+    generation = document.createElement("button");
+    generation.type = "button";
+    generation.setAttribute("aria-label", legacy ? "Stop generating" : "Stop response");
+    generation.textContent = "Stop";
+    composer.append(generation);
+    if (location.pathname === "/") {
+      history.pushState({}, "", "/c/created");
+      setTimeout(() => turn("user", text), 600);
+    } else {
+      turn("user", text);
+    }
+  });
+  window.fixture = {
+    sent,
+    showPartialReply() { turn("assistant", "Partial reply"); },
+    finish() {
+      if (!generation) throw new Error("Nothing is generating");
+      if (main.lastElementChild.dataset.turn !== "assistant") turn("assistant", "Completed reply");
+      else main.lastElementChild.firstElementChild.textContent = "Completed reply";
+      generation.remove();
+      generation = null;
+    },
+    draft(text) {
+      if (legacy) editor.value = text;
+      else editor.textContent = text;
+      editor.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    }
+  };
+</script>
+</html>
