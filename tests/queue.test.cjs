@@ -393,3 +393,32 @@ test("an assistant-only layout can follow a fresh reply when the submitted promp
   assert.deepEqual(calls,["First","Second"]);
   assert.equal(q.phase,"ack");
 });
+
+test("duplicate detection applies to pending and in-flight prompts and preserves formatting", async () => {
+  const {q, step} = setup();
+  assert.equal(q.add(" First ", route), false);
+  assert.equal(q.add("first", route), true);
+  await step(0);
+  await step(110);
+  await step(150, {...answer, busy: true});
+  assert.equal(q.phase, "reply");
+  assert.equal(q.add("First", route), false);
+  assert.equal(q.add("Line one\n  Line two", route), true);
+  assert.equal(q.add("Line one\nLine two", route), true);
+  q.allowDuplicates = true;
+  assert.equal(q.add("First", route), true);
+  assert.deepEqual(q.items, ["Second", "first", "Line one\n  Line two", "Line one\nLine two", "First"]);
+});
+
+test("enabling duplicates never retries an uncertain send", async () => {
+  const {q, step, calls} = setup();
+  q.allowDuplicates = true;
+  assert.equal(q.add("First", route), true);
+  await step(0);
+  await step(100);
+  await step(650);
+  assert.equal(q.uncertain, true);
+  assert.equal(q.start(route), false);
+  assert.deepEqual(calls, ["First"]);
+  assert.deepEqual(q.items, ["First", "Second", "First"]);
+});

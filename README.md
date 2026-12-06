@@ -26,7 +26,7 @@ Keep writing while ChatGPT is busy. Add follow-up messages to the queue panel an
 - **Conservative:** never automatically retries an uncertain submission.
 - **Lightweight:** no API keys, server, tracking or extra permissions.
 
-## Automatic sending in v1.5.0
+## Automatic sending
 
 Add your prompts, then click **Start queue** once. You can minimize the panel while the queue runs. **Send one** is optional and pauses after the first prompt.
 
@@ -51,7 +51,7 @@ If you see **Check send**, look at the first queued prompt and the latest messag
 
 ## If the queue cannot find the message box
 
-The queue recognizes several editor layouts, including ones with a Voice button that changes to Send as you type. If you see **Choose message box**, you can connect the editor yourself.
+The queue detects ChatGPT’s message box automatically, including editors inside an open shadow root and composers with a Voice button that becomes Send. If the page has several equally likely editors, use **Choose message box** to identify the right one.
 
 1. Click **Choose message box**. The queue moves to the top of the page.
 2. Click inside the text area where you normally write to ChatGPT. Leave it empty.
@@ -69,10 +69,13 @@ Click **Queue** to place the cursor in its own editor. You can keep drafting whi
 | --- | --- |
 | Insert a line break | **Enter** |
 | Add the draft to the queue | **Ctrl + Enter** on Windows or Linux, **⌘ + Enter** on macOS |
+| Add another copy of a queued prompt | Check **Allow duplicates** |
 | Minimize and keep the draft | **Esc** or **−** |
 | Move a pending prompt earlier | **↑** next to the prompt |
 | Remove a pending prompt | **×** next to the prompt |
 | Clear pending prompts | **Clear** then **Clear all** |
+
+**Allow duplicates** is off by default. It controls whether you can add the same text as a pending prompt or one waiting for its reply. Turning it off leaves any copies you already queued in place. The setting resets when you reload the tab.
 
 ## 🚀 Install in Chrome
 

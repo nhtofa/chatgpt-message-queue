@@ -15,11 +15,12 @@
   const promptSelector = '#prompt-textarea, [data-testid="prompt-textarea"], textarea[name="prompt-textarea"]';
   const composerSelector = '[data-testid="composer"], [data-testid="composer-wrapper"], [data-testid="composer-container"], [data-composer-surface], #thread-bottom';
   const editableSelector = 'textarea, [contenteditable]:not([contenteditable="false" i])';
-  const excluded = turnSelector + ', [data-testid^="conversation-turn-"], [hidden], [inert], [aria-hidden="true"], [role="dialog"], [aria-modal="true"], [role="search"], [role="searchbox"], nav, [role="navigation"], [aria-label="Search" i], [type="search"]';
-  const sendSelector = 'button[data-testid="send-button"], button[data-testid="composer-send-button"], button[aria-label="Send prompt" i], button[aria-label="Send message" i], button[aria-label="Send" i]';
+  const excluded = turnSelector + ', [data-testid^="conversation-turn-"], [hidden], [inert], [aria-hidden="true"], [role="dialog"], [aria-modal="true"], [role="search"], [role="searchbox"], nav, [role="navigation"], [aria-label="Search" i], [type="search"], aside, [role="complementary"]';
+  const sendSelector = 'button[data-testid="send-button"], button[data-testid="composer-send-button"], button[aria-label="Send prompt" i], button[aria-label="Send message" i], button[title="Send message" i], button[aria-label="Send" i]';
   const stopSelector = 'button[data-testid="stop-button"], button[aria-label="Stop generating"], button[aria-label="Stop streaming"], button[aria-label="Stop response" i], button[aria-label="Stop generating response" i], button[data-testid="composer-stop-button"], button#composer-submit-button[aria-label="Stop" i], button[data-testid="stop-generating-button"], button[aria-label="Stop streaming response" i], button[aria-label="Stop responding" i], button[title="Stop generating" i]';
   const voiceSelector = '[data-testid="voice-mode-button"], [data-testid="voice-button"], [data-testid="dictation-button"]';
   // The same control can switch from Voice to Send to Stop. Its ID only locates the editor.
+  const composerControl = '#composer-submit-button, [data-testid="send-button"], [data-testid="composer-send-button"], [data-testid="voice-mode-button"]';
   const nearbyControl = sendSelector + ', ' + stopSelector + ', ' + voiceSelector + ', button#composer-submit-button';
   const missing = "Which box do you use to message ChatGPT?";
   let chosen = null;
@@ -34,7 +35,10 @@
     cancel() { this.active = false; this.hint = ""; }
   };
   function eligible(el) {
-    if (!el?.isConnected || !visible(el) || el.closest(excluded)) return false;
+    if (!el?.isConnected || !visible(el)) return false;
+    for (let node = el; node; node = node.getRootNode().host) {
+      if (node.closest(excluded)) return false;
+    }
     if (!(el instanceof HTMLTextAreaElement) && (!el.isContentEditable || el.parentElement?.isContentEditable)) return false;
     const rect = el.getBoundingClientRect();
     return rect.width > 0 && rect.height > 0 && el.checkVisibility({checkOpacity:true});
@@ -45,13 +49,60 @@
   // Search locally, never pair a note or sidebar field with a Send button elsewhere on the page.
   function controlRegion(el, selector = nearbyControl) {
     for (let area = el.parentNode; area && area !== document.body; area = area.parentNode || area.host) {
-      if (area === document || area === document.documentElement) break;
+      if (area === document || area === document.documentElement ||
+          area.matches?.('main, [role=main], aside, [role="complementary"]')) break;
       if (controls(area, selector).length) return area;
-      if (area.matches?.('form, main, [role=main], aside, [role="complementary"]')) break;
+      if (area.matches?.('form')) break;
     }
     return null;
   }
   const scope = el => el.closest("form") || el.closest(composerSelector) || controlRegion(el) || el.parentNode;
+  function editorRank(el) {
+    const named = el.matches(promptSelector);
+    const scoped = !!el.closest(promptSelector + ", " + composerSelector);
+    const label = /^(ask anything|message (chatgpt|the assistant)|send a message|write a message)[.…]*$/i;
+    const labeled = ["aria-label", "placeholder", "data-placeholder"].some(attr => label.test(norm(el.getAttribute(attr))));
+    const region = controlRegion(el);
+    if (region) {
+      if (named) return 6;
+      if (labeled) return 5;
+      if (scoped) return 4;
+      const editorLike = el.matches('.ProseMirror, [data-lexical-editor="true"], [role="textbox"], textarea');
+      const chatControl = controls(region, nearbyControl).some(button =>
+        button.matches(composerControl) || !button.matches(voiceSelector + ', [aria-label="Send" i]'));
+      if (editorLike && chatControl) return 3;
+    }
+    // A known input may temporarily have no button while its controls mount.
+    return named ? 2 : scoped ? 1 : 0;
+  }
+
+  function detectEditor() {
+    const matches = [];
+    function collect(root) {
+      for (const el of root.querySelectorAll(editableSelector)) {
+        if (!eligible(el)) continue;
+        const rank = editorRank(el);
+        if (rank) matches.push({el, rank});
+      }
+    }
+    collect(document);
+    // The standard composer lives in the document. Check open shadow roots
+    // when there is no directly identified composer with nearby controls.
+    if (!matches.some(match => match.rank === 6)) {
+      const roots = [document];
+      for (const root of roots) {
+        for (const host of root.querySelectorAll("*")) {
+          if (!host.shadowRoot) continue;
+          roots.push(host.shadowRoot);
+          collect(host.shadowRoot);
+        }
+      }
+    }
+    const highest = Math.max(0, ...matches.map(match => match.rank));
+    const best = matches.filter(match => match.rank === highest);
+    return best.length === 1 ? best[0].el : null;
+  }
+
   function editor() {
     if (picker.active) return null;
     if (chosen) {
@@ -76,21 +127,7 @@
       }
       chosen = null;
     }
-    const hosts = [...document.querySelectorAll(editableSelector)].filter(eligible);
-    const named = hosts.filter(el => el.closest(promptSelector));
-    if (named.length) return named.length === 1 ? named[0] : null;
-    const scoped = hosts.filter(el => el.closest(composerSelector));
-    if (scoped.length) return scoped.length === 1 ? scoped[0] : null;
-    const paired = hosts.filter(el => {
-      if (el.closest('aside, [role="complementary"]')) return false;
-      const region = controlRegion(el);
-      if (!region) return false;
-      // Generic Send buttons can also belong to feedback forms or other tools.
-      if (controls(region, '#composer-submit-button, [data-testid="send-button"], [data-testid="composer-send-button"], [data-testid="voice-mode-button"]').length) return true;
-      return !region.matches?.("main, [role=main]") && el.matches('.ProseMirror, [data-lexical-editor="true"], [role="textbox"], textarea') &&
-        controls(region, nearbyControl).some(button => !button.matches('[aria-label="Send" i]'));
-    });
-    return paired.length === 1 ? paired[0] : null;
+    return detectEditor();
   }
   function sendButton(el) {
     const area = controlRegion(el, sendSelector);

@@ -437,7 +437,7 @@ test("asks before using ambiguous editors and resumes after a trusted choice", a
   assert.deepEqual(await sent(), ["Chosen editor only"]);
 });
 
-test("the picker reaches an open shadow editor, preserves its draft and sends only after clearing", async () => {
+test("detects an open shadow editor automatically and waits for its draft", async () => {
   await openChat("/c/shadow");
   await page(`(() => {
     const box = document.querySelector('[data-testid="composer"]');
@@ -449,15 +449,6 @@ test("the picker reaches an open shadow editor, preserves its draft and sends on
   })()`);
   await add("Shadow editor");
   await click("#start");
-  await waitForChooser();
-  await click("#choose");
-  const point = await page(`(() => {
-    const rect = testEditor.getBoundingClientRect();
-    return {x:rect.left+5,y:rect.top+8};
-  })()`);
-  for (const type of ["mousePressed","mouseReleased"]) {
-    await cdp("Input.dispatchMouseEvent", { type, ...point, button:"left", clickCount:1 });
-  }
   await until(async () => (await status()).includes("draft"), "Draft in selected editor was missed", 2500);
   assert.equal(await page("testEditor.textContent"), "Keep my text");
   assert.deepEqual(await sent(), []);
@@ -466,6 +457,29 @@ test("the picker reaches an open shadow editor, preserves its draft and sends on
   assert.deepEqual(await sent(), ["Shadow editor"]);
   await page("fixture.finish()");
   await until(async () => (await status()).includes("All queued messages sent"), "Missing final confirmation");
+});
+
+test("recognizes a labeled chat box when another editable field shares its wrapper", async () => {
+  await openChat("/c/ambiguous");
+  await page(`(() => {
+    const [other, editor] = document.querySelectorAll("main .ProseMirror");
+    other.id = "prompt-textarea";
+    const notes = document.createElement("section");
+    editor.parentElement.before(notes);
+    notes.append(other);
+    editor.setAttribute("aria-label", "Message ChatGPT");
+    const copy = editor.cloneNode(true);
+    copy.setAttribute("aria-label", "Notes");
+    copy.addEventListener("input", () => fixture.unintended.push("notes"));
+    editor.before(copy);
+  })()`);
+  await add("For ChatGPT");
+  await click("#start");
+  await waitForCount(1);
+  assert.deepEqual(await sent(), ["For ChatGPT"]);
+  assert.deepEqual(await page("fixture.unintended"), []);
+  await page("fixture.finish()");
+  await until(async () => (await status()).includes("All queued messages sent"), "Queue did not finish");
 });
 
 test("a wrapper test ID and nested dictation control do not hide the real Send button", async () => {
@@ -722,6 +736,36 @@ test("virtualized history with unchanged counts and repeated text uses fresh mes
   }
   await until(async () => (await status()).includes("All queued messages sent"), "Queue did not complete");
   assert.deepEqual(await sent(), ["First prompt", "Second prompt"]);
+});
+
+test("Allow duplicates accepts an intentional repeat and waits for the first reply", async () => {
+  await openChat("/c/virtualized");
+  const text = "First prompt";
+  await add(text);
+  await cdp("Input.insertText", { text });
+  await press("Enter", 2);
+  assert.deepEqual(await pendingItems(), [text]);
+  assert.equal(await draft(), text);
+  assert.equal(await available("#add"), false);
+  assert.equal(await panel("#allowDuplicates", "function () { return this.checked; }"), false);
+
+  await click('label[for="allowDuplicates"]');
+  assert.equal(await available("#add"), true);
+  await click("#add");
+  assert.deepEqual(await pendingItems(), [text, text]);
+  assert.equal(await draft(), "");
+  await click("#allowDuplicates");
+  await click("#start");
+  await waitForCount(1);
+  await until(async () => (await pendingItems()).length === 1, "First copy was not acknowledged");
+  await delay(4600);
+  assert.deepEqual(await sent(), [text]);
+  await page("fixture.finish()");
+  await waitForCount(2);
+  await until(async () => (await pendingItems()).length === 0, "Second copy was not acknowledged");
+  await page("fixture.finish()");
+  await until(async () => (await status()).includes("All queued messages sent"), "Queue did not finish");
+  assert.deepEqual(await sent(), [text, text]);
 });
 
 test("missing receipt lets the user confirm an answered prompt and continue without resending it", async () => {

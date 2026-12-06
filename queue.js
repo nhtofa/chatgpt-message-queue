@@ -20,11 +20,15 @@
   class Queue {
     constructor({settle=4000,ackTimeout=12000,replyTimeout=3600000}={}){
       Object.assign(this,{settle,ackTimeout,replyTimeout,items:[],route:null,running:false,
-        phase:"idle",uncertain:false,review:null,verified:null,replyHelp:false,single:false,status:"Add a message, then press Start.",stable:null,flight:null,locked:false});
+        phase:"idle",uncertain:false,review:null,allowDuplicates:false,verified:null,replyHelp:false,single:false,status:"Add a message, then press Start.",stable:null,flight:null,locked:false});
     }
     resetCheck() { this.verified=null; this.stable=null; }
+    duplicateBlocked(text) {
+      const prompt = String(text ?? "").trim();
+      return !this.allowDuplicates && !!prompt && (this.items.includes(prompt) || this.flight?.text === prompt);
+    }
     add(text,route){
-      if(!norm(text)) return false;
+      if(!norm(text) || this.duplicateBlocked(text)) return false;
       if(!route){this.status="Open a ChatGPT conversation or the home page first.";return false;}
       if(!this.items.length && this.phase==="idle") this.route=route;
       if(this.route!==route){this.status="Return to the original conversation.";return false;}

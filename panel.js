@@ -62,6 +62,10 @@ globalThis.MessageQueue.createPanel = function createPanel(queue, route, editor,
       textarea::placeholder { color:var(--muted) }
       .actions,.bar { justify-content:space-between }
       .actions { margin-top:8px; font-size:12px; color:var(--muted); white-space:nowrap }
+      .option { display:flex; align-items:center; gap:7px; margin-top:8px; width:fit-content;
+        min-height:24px; color:var(--ink); font-size:12px; cursor:pointer }
+      .option input { margin:0; accent-color:var(--accent); cursor:pointer }
+      #duplicateHint:not(:empty) { margin-top:4px; font-size:12px; color:var(--muted) }
       .primary { color:var(--paper); background:var(--accent); padding:8px 14px }
       .primary:hover:enabled { color:var(--paper); background:var(--hover) }
       .bar { margin-top:11px; font-size:12px; font-weight:650; color:var(--muted) }
@@ -96,6 +100,10 @@ globalThis.MessageQueue.createPanel = function createPanel(queue, route, editor,
         <div class="actions"><span id="shortcut">Ctrl + Enter to add</span>
           <button id="add" class="primary" aria-keyshortcuts="Control+Enter Meta+Enter">+ Add to queue</button>
         </div>
+        <label class="option" for="allowDuplicates">
+          <input id="allowDuplicates" type="checkbox"> Allow duplicates
+        </label>
+        <div id="duplicateHint" role="status"></div>
       </div>
       <div id="pending" hidden>
         <div class="bar"><span id="count"></span><div>
@@ -209,7 +217,10 @@ globalThis.MessageQueue.createPanel = function createPanel(queue, route, editor,
   }
 
   function updateAdd() {
-    $("add").disabled = !draft.value.trim() || composing;
+    const duplicateBlocked = queue.duplicateBlocked(draft.value);
+    $("add").disabled = !draft.value.trim() || composing || duplicateBlocked;
+    const hint = duplicateBlocked ? "This prompt is already queued or in progress." : "";
+    if ($("duplicateHint").textContent !== hint) $("duplicateHint").textContent = hint;
   }
   let lastList = "";
   let lastState = "";
@@ -252,7 +263,7 @@ globalThis.MessageQueue.createPanel = function createPanel(queue, route, editor,
     fit();
   }
   function add() {
-    if (composing) return;
+    if ($("add").disabled) return;
     const added = queue.add(draft.value, route());
     if (added) draft.value = "";
     render();
@@ -261,6 +272,11 @@ globalThis.MessageQueue.createPanel = function createPanel(queue, route, editor,
     draft.focus({ preventScroll: true });
   }
   draft.oninput = updateAdd;
+  $("allowDuplicates").onchange = event => {
+    queue.allowDuplicates = event.target.checked;
+    updateAdd();
+    fit();
+  };
   doc.addEventListener("keydown", event => {
     if (event.isComposing || composing || event.keyCode === 229) return;
     if (event.key === "Tab") releaseFocus();
