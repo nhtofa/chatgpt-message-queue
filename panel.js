@@ -79,6 +79,9 @@ globalThis.MessageQueue.createPanel = function createPanel(queue, route, editor,
       #choose { margin-top:10px; color:var(--accent); background:var(--tint) }
       #panel.picking header, #panel.picking .entry, #panel.picking #pending { display:none }
       #panel.picking footer { margin:0; border:0; padding:0 }
+      #fallback { margin-top:10px; font-size:12px; color:var(--muted) }
+      #fallback .actions { gap:8px; display:grid; grid-template-columns:1fr 1fr }
+      #sendOnce { background:var(--soft); color:var(--ink) }
       #pause { background:var(--tint); color:var(--accent) }
       @media(max-width:320px) { .actions span { display:none } .actions { justify-content:flex-end } footer { flex-wrap:wrap } }
     </style>
@@ -103,6 +106,13 @@ globalThis.MessageQueue.createPanel = function createPanel(queue, route, editor,
         <button id="start" class="primary">Start queue</button>
         <button id="pause" hidden>Pause</button>
       </footer>
+      <div id="fallback" hidden>
+        <span><b>Run queue</b> waits for each reply to finish. <b>Send one</b> submits only the first message.</span>
+        <div class="actions">
+          <button id="sendOnce">Send one</button>
+          <button id="runQueue" class="primary">Run queue</button>
+        </div>
+      </div>
       <button id="choose" hidden>Choose message box</button>
     </section>`;
 
@@ -206,7 +216,7 @@ globalThis.MessageQueue.createPanel = function createPanel(queue, route, editor,
     const path = route();
     if (picker.active && (!queue.running || path !== queue.route || queue.status !== picker.missing)) picker.cancel();
     const list = JSON.stringify([queue.items, queue.phase === "ack", queue.uncertain]);
-    const state = JSON.stringify([list, path, queue.route, queue.running, queue.status, queue.phase, picker.active, picker.hint]);
+    const state = JSON.stringify([list, path, queue.route, queue.running, queue.status, queue.phase, !!queue.offer, picker.active, picker.hint]);
     if (state === lastState) return;
     lastState = state;
     if (list !== lastList) {
@@ -222,6 +232,7 @@ globalThis.MessageQueue.createPanel = function createPanel(queue, route, editor,
     $("count").textContent = "Up next · " + count;
     host.classList.toggle("picking", picker.active);
     $("panel").classList.toggle("picking", picker.active);
+    $("fallback").hidden = !queue.offer || !queue.running || path !== queue.route;
     $("choose").hidden = !queue.running || queue.status !== picker.missing || path !== queue.route;
     $("choose").textContent = picker.active ? "Cancel selection" : "Choose message box";
     $("status").textContent = picker.active ? picker.hint : !path && !count ? "Open a conversation or the ChatGPT home page."
@@ -265,6 +276,14 @@ globalThis.MessageQueue.createPanel = function createPanel(queue, route, editor,
     render();
     draft.focus({ preventScroll: true });
   };
+  function useIndicator(mode) {
+    if (queue.useIndicator(mode, route())) {
+      render();
+      draft.focus({ preventScroll: true });
+    }
+  }
+  $("sendOnce").onclick = () => useIndicator("once");
+  $("runQueue").onclick = () => useIndicator("auto");
   $("choose").onclick = () => {
     if (picker.active) picker.cancel();
     else picker.start();

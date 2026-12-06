@@ -13,6 +13,8 @@
   const contents = location.pathname === "/c/contents";
   const layout = location.pathname.slice(3);
   const main = document.querySelector("main");
+  const transcript = layout === "alternate" ? document.createElement("div") : main;
+  if (transcript !== main) main.after(transcript);
   const composer = document.createElement(legacy ? "form" : "div");
   composer.dataset.testid = "composer";
   composer.innerHTML = legacy
@@ -34,7 +36,7 @@
     document.body.prepend(decoy);
   }
   const unintended = [];
-  if (["voicetoggle", "localized", "ambiguous", "notes"].includes(layout)) {
+  if (["voicetoggle", "localized", "ambiguous", "unknown", "notes"].includes(layout)) {
     main.append(composer);
     composer.removeAttribute("data-testid");
     editor.removeAttribute("id");
@@ -55,7 +57,7 @@
       editor.setAttribute("aria-label", "বার্তা লিখুন");
       send.setAttribute("aria-label", "পাঠান");
       send.textContent = "পাঠান";
-    } else if (layout === "ambiguous") {
+    } else if (layout === "ambiguous" || layout === "unknown") {
       const other = editor.cloneNode(true);
       other.addEventListener("input", () => unintended.push("other"));
       composer.prepend(other);
@@ -86,19 +88,27 @@
   let turnCount = 0;
   let enableTimer;
   function turn(role, text) {
+    if (layout === "unknown") {
+      const line = document.createElement("div");
+      line.textContent = text;
+      transcript.append(line);
+      return;
+    }
     const section = document.createElement("section");
-    if (!contents) section.dataset.turn = role;
+    if (!contents && layout !== "alternate") section.dataset.turn = role;
     section.dataset.testid = "conversation-turn-" + ++turnCount;
     const body = document.createElement("div");
-    if (!compact) body.dataset.messageAuthorRole = role;
-    body.dataset.messageId = "message-" + turnCount;
+    if (layout !== "alternate") {
+      if (!compact) body.dataset.messageAuthorRole = role;
+      body.dataset.messageId = "message-" + turnCount;
+    }
     if (contents) body.style.display = "contents";
     const message = document.createElement("p");
     message.className = role === "user" ? "whitespace-pre-wrap" : "markdown";
     message.textContent = text;
     body.append(message);
     section.append(body);
-    main.append(section);
+    transcript.append(section);
   }
   if (location.pathname !== "/") {
     turn("user", "Earlier prompt");
@@ -147,8 +157,8 @@
     showPartialReply() { turn("assistant", "Partial reply"); },
     finish() {
       if (!generation) throw new Error("Nothing is generating");
-      if (!main.lastElementChild.querySelector(".markdown")) turn("assistant", "Completed reply");
-      else main.lastElementChild.firstElementChild.textContent = "Completed reply";
+      if (!transcript.lastElementChild.querySelector(".markdown")) turn("assistant", "Completed reply");
+      else transcript.lastElementChild.firstElementChild.textContent = "Completed reply";
       generation.remove();
       generation = null;
     },

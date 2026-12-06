@@ -153,3 +153,70 @@ test("an unrecognized existing chat explains missing history and never sends", a
   assert.deepEqual(calls, []);
   assert.match(q.status, /conversation history/i);
 });
+
+const opaque = {users:0,assistants:0,hasReply:false,lastUser:"",reply:"",replyId:"",editor:{},empty:true};
+test("a single manual send needs both a cleared composer and a generation signal", async () => {
+  const {q, step, calls} = setup();
+  await step(0, opaque);
+  assert.equal(q.useIndicator("once",route),true);
+  await step(10, opaque);
+  await step(120, opaque);
+  assert.deepEqual(calls,["First"]);
+  await step(180, opaque);
+  assert.equal(q.phase,"ack");
+  await step(220, {...opaque, busy:true, empty:false});
+  assert.equal(q.phase,"ack");
+  await step(240, {...opaque, busy:true});
+  assert.deepEqual(q.items,["Second"]);
+  await step(280,opaque); await step(400,opaque); await step(520,opaque); await step(900,opaque);
+  assert.deepEqual(calls,["First"]);
+  assert.ok(q.offer);
+});
+test("automatic mode waits for generation to start, end and stay idle between messages", async () => {
+  const {q, step, calls} = setup();
+  await step(0,opaque);
+  assert.equal(q.useIndicator("auto",route),true);
+  await step(10,opaque); await step(120,opaque);
+  await step(150,{...opaque,busy:true}); await step(500,{...opaque,busy:true});
+  await step(510,opaque); await step(560,{...opaque,busy:true});
+  await step(650,opaque); await step(710,opaque);
+  assert.deepEqual(calls,["First"]);
+  await step(770,opaque); await step(790,opaque);
+  assert.deepEqual(calls,["First","Second"]);
+  await step(810,{...opaque,busy:true}); await step(860,opaque); await step(980,opaque);
+  assert.equal(q.running,false);
+  assert.equal(q.indicator,null);
+});
+test("unconfirmed sends in indicator mode never repeat or advance", async () => {
+  const {q, step, calls} = setup();
+  await step(0,opaque); q.useIndicator("auto",route);
+  await step(10,opaque); await step(120,opaque);
+  await step(700,opaque); await step(1500,opaque);
+  assert.deepEqual(calls,["First"]);
+  assert.equal(q.uncertain,true);
+  assert.deepEqual(q.items,["First","Second"]);
+  assert.equal(q.useIndicator("auto",route),false);
+});
+test("a changed editor, route, draft, error or pause invalidates a pending indicator send", async () => {
+  for (const change of [{editor:{}},{route:"/c/another"},{ready:false,empty:false},{blocked:true},{error:true},{busy:true},"pause","reorder"]) {
+    const {q,step,calls}=setup();
+    await step(0,opaque); q.useIndicator("once",route); await step(10,opaque);
+    if (change === "pause") {q.pause();q.start(route);}
+    else if (change === "reorder") q.moveUp(1);
+    else await step(120,{...opaque,...change});
+    await step(240,opaque); await step(360,opaque);
+    assert.deepEqual(calls,[]);
+  }
+});
+
+test("Send one never proceeds to the next prompt when the transcript becomes visible again", async () => {
+  const {q, step, calls}=setup();
+  await step(0,opaque); q.useIndicator("once",route);
+  await step(10,opaque); await step(120,opaque); await step(150,{...opaque,busy:true});
+  await step(200,opaque); await step(310,opaque);
+  await step(320,opaque);
+  await step(400); await step(550); await step(700);
+  assert.deepEqual(calls,["First"]);
+  assert.deepEqual(q.items,["Second"]);
+  assert.equal(q.running,false);
+});

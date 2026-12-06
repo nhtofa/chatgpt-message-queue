@@ -11,7 +11,7 @@
     if(!path && !location.search) return "/";
     return /(?:^|\/)c\/[\w-]+$/.test(path)?path:null;
   };
-  const turnSelector = '[data-message-author-role="user"], [data-message-author-role="assistant"], [data-turn="user"], [data-turn="assistant"]';
+  const turnSelector = '[data-message-author-role="user"], [data-message-author-role="assistant"], [data-turn="user"], [data-turn="assistant"], [data-author-role="user"], [data-author-role="assistant"]';
   const promptSelector = '#prompt-textarea, [data-testid="prompt-textarea"], textarea[name="prompt-textarea"]';
   const composerSelector = '[data-testid="composer"], [data-testid="composer-wrapper"], [data-testid="composer-container"], [data-composer-surface], #thread-bottom';
   const editableSelector = 'textarea, [contenteditable]:not([contenteditable="false" i])';
@@ -105,23 +105,43 @@
     return range.getClientRects().length > 0 && getComputedStyle(node).visibility === "visible";
   }
 
-  function readTurns() {
-    const main = document.querySelector("main") || document;
+  function scanTurns(root) {
     const turns = [];
-    for (const node of main.querySelectorAll(turnSelector)) {
-      if (node.parentElement?.closest(turnSelector) || !renderedTurn(node)) continue;
-      const role = node.dataset.turn || node.dataset.messageAuthorRole;
-      const inner = node.querySelector('[data-message-author-role="' + role + '"]');
-      const body = inner || node;
-      const wrapper = node.closest('article, [data-testid^="conversation-turn-"]') || node;
-      turns.push({ role, body, wrapper });
+    const groups = '[data-testid^="conversation-turn-"]';
+    const selector = turnSelector + ', ' + groups;
+    for (const node of root.querySelectorAll(selector)) {
+      if (node.parentElement?.closest(selector) || node.closest('nav, [role="navigation"], [role="dialog"], [contenteditable="true"]') || !renderedTurn(node)) continue;
+      // Prefer author metadata. Count wrappers and nested message bodies as a single turn.
+      const tagged = node.matches(turnSelector) ? node : node.querySelector(turnSelector);
+      let role = tagged?.dataset.messageAuthorRole || tagged?.dataset.turn || tagged?.dataset.authorRole;
+      let body = tagged?.querySelector('[data-message-author-role="' + role + '"]') || tagged;
+      if (!role) {
+        // These classes are common elsewhere. Only use them within an actual conversation turn.
+        const answer = find(node, '.markdown, [data-testid="assistant-message"]');
+        const prompt = find(node, '.user-message-bubble-color, [data-testid="user-message"], .whitespace-pre-wrap');
+        if (answer && !prompt?.contains(answer)) { role = "assistant"; body = answer; }
+        else if (prompt && !answer) { role = "user"; body = prompt; }
+      }
+      const wrapper = node.closest(groups + ', article') || node;
+      turns.push({role, body, wrapper});
     }
     return turns;
   }
 
+  function readTurns(el) {
+    // Workspaces can have several main regions. Start with the selected editor's own region.
+    const scopes = new Set([el?.closest('main, [role="main"]'), el?.getRootNode(), document]);
+    for (const root of scopes) {
+      if (!root) continue;
+      const turns = scanTurns(root);
+      if (turns.length) return turns;
+    }
+    return [];
+  }
+
   function snapshot() {
     const el = editor();
-    const turns = readTurns();
+    const turns = readTurns(el);
     const users = turns.filter(turn => turn.role === "user");
     const assistants = turns.filter(turn => turn.role === "assistant");
     const user = users.at(-1)?.body;
@@ -134,20 +154,21 @@
     else if (isComposing()) composerStatus = "Waiting for you to finish typing.";
     else if (draft) composerStatus = "Send or clear your draft in ChatGPT to continue.";
     return {
-      route: route(), ready: !composerStatus, composerStatus, busy: busy(el), blocked: blocked(el),
+      editor: el, empty: !!el && !draft, route: route(), ready: !composerStatus, composerStatus, busy: busy(el), blocked: blocked(el),
       users: users.length, assistants: assistants.length,
       lastUser: value(user?.querySelector(".whitespace-pre-wrap") || user),
       reply: value(assistant?.body),
       replyId: assistant?.body.dataset.messageId || assistant?.wrapper.dataset.testid || "",
       hasReply: !!assistant && last === assistant,
-      error: !!last && !!find(last.wrapper, '[data-testid="retry-button"], [data-testid="error-message"]')
+      error: !!find(last?.wrapper || document, '[data-testid="retry-button"], [data-testid="error-message"]')
     };
   }
   const draftText=text=>text.replace(/\r\n?/g,"\n").replace(/\u00a0/g," ");
-  async function submit(text,allowed,before){
+  async function submit(text,allowed,before,useSignal){
     const el=editor(),s=snapshot();
     const unchanged=x=>x.route===before.route&&x.users===before.users&&x.assistants===before.assistants&&x.replyId===before.replyId&&x.reply===before.reply&&x.lastUser===before.lastUser;
-    if(!allowed()||!el||!s.ready||s.busy||s.blocked||s.error||!canSubmit(s)||!unchanged(s))
+    const confirmedIdle = useSignal && before.editor === el && s.empty && s.users === 0 && s.assistants === 0;
+    if(!allowed()||!el||!s.ready||s.busy||s.blocked||s.error||(!canSubmit(s) && !confirmedIdle)||!unchanged(s))
       return {clicked:false,reason:"Page changed. Review it before restarting."};
     render();
     el.focus({preventScroll:true});
@@ -173,6 +194,14 @@
       const button=sendButton(el);
       if(enabled(button)){
         button.click();
+        // Detect short replies that start and finish between the normal half-second checks.
+        if (useSignal) {
+          const until = performance.now() + 500;
+          do {
+            if (busy(el) && !norm(composerText(el))) return {clicked:true, sawStart:true};
+            await new Promise(resolve => setTimeout(resolve, 40));
+          } while (performance.now() < until && allowed() && el.isConnected);
+        }
         return {clicked:true};
       }
     }while(performance.now()<deadline);

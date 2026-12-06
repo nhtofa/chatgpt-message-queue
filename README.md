@@ -26,9 +26,20 @@ Keep writing while ChatGPT is busy. Add follow-up messages to the queue panel an
 - **Conservative:** never automatically retries an uncertain submission.
 - **Lightweight:** no API keys, server, tracking or extra permissions.
 
+## If the queue cannot read conversation history
+
+**Version 1.3.0** checks more conversation layouts, including chats outside the first main panel. If the queue still cannot read earlier messages, it offers two controls once the message box is empty and ready. Make sure the previous reply is complete before choosing either one.
+
+| Control | What happens |
+| --- | --- |
+| **Run queue** | Sends the first prompt and waits for each reply to finish before continuing in order. |
+| **Send one** | Sends only the first prompt. The remaining prompts stay in the queue for your review. |
+
+In this mode, the queue looks for the editor to clear and for ChatGPT to start generating after each send. It waits for generation to stop and the editor to stay ready for four seconds. If it cannot confirm a send, it pauses without retrying. Check the actual chat before removing an uncertain item. Pausing or changing chats ends automatic indicator mode.
+
 ## If the queue cannot find the message box
 
-Version **1.2.0** recognizes more editor layouts, including ones with a Voice button that changes to Send as you type. If you see **Choose message box**, you can connect the editor yourself.
+The queue recognizes several editor layouts, including ones with a Voice button that changes to Send as you type. If you see **Choose message box**, you can connect the editor yourself.
 
 1. Click **Choose message box**. The queue moves to the top of the page.
 2. Click inside the text area where you normally write to ChatGPT. Leave it empty.
@@ -87,7 +98,7 @@ Runs only on `https://chatgpt.com/*` using the visible page and native Send butt
 | --- | --- |
 | ChatGPT is generating | Waits. |
 | Existing draft, detected attachment or open dialog | Waits and shows what is blocking it. |
-| Conversation history not detected | Scroll to the latest reply so the page can load it. |
+| Conversation history unavailable | After the last reply finishes, select **Run queue** or **Send one**. |
 | The queue can’t identify the editor | Click **Choose message box**, then click inside ChatGPT’s message box. |
 | Another conversation opens | Pauses and retains the original queue. |
 | Unconfirmed send | Pauses for manual review; never automatically retries. |
@@ -112,7 +123,7 @@ node --test
 node --check content.js
 ```
 
-The unit tests cover sending in order, reply detection, pausing, navigation, uncertain sends and blocked states. The Chrome integration tests use the DevTools Protocol and a local composer fixture. They exercise keyboard capture, paste, Bengali text composition, cursor position during sends, queue controls, messages wrapped in `display: contents`, rich-text editors without a fixed ID, localized controls, voice mode, and manual selection among multiple editors. With Node.js 22 or newer and Chrome for Testing installed, run:
+The unit tests cover sending in order, reply detection, pausing, navigation, uncertain sends and blocked states. The Chrome integration tests use the DevTools Protocol and a local composer fixture. They exercise keyboard capture, paste, Bengali text composition, cursor position during sends, queue controls, messages wrapped in `display: contents`, rich-text editors without a fixed ID, localized controls, voice mode, manual selection among multiple editors, and separate reply cycles when the transcript is unreadable. With Node.js 22 or newer and Chrome for Testing installed, run:
 
 ```bash
 CHROME_BIN=/path/to/chrome node --test tests/chrome.integration.mjs
