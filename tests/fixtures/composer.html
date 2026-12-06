@@ -89,10 +89,15 @@
   let enableTimer;
   function turn(role, text) {
     if (layout === "unknown") {
+      if (window.fixture?.receipt === "none") return;
       const line = document.createElement("div");
       line.textContent = text;
       transcript.append(line);
       return;
+    }
+    if (layout === "virtualized") {
+      // A fixed-size transcript can evict a turn as soon as its replacement is rendered.
+      transcript.querySelector('[data-turn="' + role + '"]')?.remove();
     }
     const section = document.createElement("section");
     if (!contents && layout !== "alternate") section.dataset.turn = role;
@@ -111,7 +116,7 @@
     transcript.append(section);
   }
   if (location.pathname !== "/") {
-    turn("user", "Earlier prompt");
+    turn("user", layout === "virtualized" ? "First prompt" : "Earlier prompt");
     turn("assistant", "Earlier reply");
   }
   editor.addEventListener("input", () => {
@@ -142,7 +147,7 @@
     generation.type = "button";
     generation.setAttribute("aria-label", legacy ? "Stop generating" : "Stop response");
     generation.textContent = "Stop";
-    composer.append(generation);
+    if (!fixture.receipt) composer.append(generation);
     if (location.pathname === "/") {
       history.pushState({}, "", "/c/created");
       setTimeout(() => turn("user", text), 600);

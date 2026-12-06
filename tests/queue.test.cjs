@@ -220,3 +220,92 @@ test("Send one never proceeds to the next prompt when the transcript becomes vis
   assert.deepEqual(q.items,["Second"]);
   assert.equal(q.running,false);
 });
+
+test("review cannot auto-retry, advance twice, confirm a busy reply or cross chats", async () => {
+  const {q,step,calls}=setup();
+  await step(0,opaque); q.useIndicator("auto",route);
+  await step(10,opaque);await step(120,opaque);await step(720,opaque);
+  assert.ok(q.uncertain);
+  for (const block of [{route:"/c/another"},{busy:true},{error:true},{blocked:true}]) {
+    assert.equal(q.reviewSend(true,view({...opaque,...block})),false);
+  }
+  assert.deepEqual(q.items,["First","Second"]);
+  assert.equal(q.reviewSend(true,view(opaque)),true);
+  assert.equal(q.reviewSend(true,view(opaque)),false);
+  await step(800,opaque);await step(920,opaque);
+  assert.deepEqual(calls,["First","Second"]);
+});
+
+test("a manual decision on a single send cannot restart the rest of the queue",async()=>{
+  const {q,step,calls}=setup();
+  await step(0,opaque); q.useIndicator("once",route);
+  await step(10,opaque);await step(120,opaque);await step(720,opaque);
+  assert.equal(q.reviewSend(true,view(opaque)),true);
+  await step(800,opaque);await step(920,opaque);
+  assert.deepEqual(calls,["First"]);assert.equal(q.running,false);
+  assert.deepEqual(q.items,["Second"]);
+});
+
+test("old user ID cannot acknowledge identical prompt text and a new ID cannot confirm unrelated text",async()=>{
+  for (const changed of [false,true]) {
+    const {q,step,calls}=setup();
+    const same={userId:"old", lastUser:"First"};
+    await step(0,same);await step(110,same);
+    await step(200,changed ? {userId:"new",lastUser:"Other message"} : same);
+    await step(750,same);
+    assert.deepEqual(q.items,["First","Second"]);
+    assert.deepEqual(calls,["First"]);assert.equal(q.uncertain,true);
+  }
+});
+
+test("a manually confirmed reply with only a visible user turn authorizes the next item once",async()=>{
+  const {q,step,calls}=setup();
+  q.replyTimeout=10000;
+  const visibleUser={editor:opaque.editor,empty:true,users:2,lastUser:"First",hasReply:false};
+  await step(0,opaque);q.useIndicator("auto",route);
+  await step(20,opaque);await step(140,opaque);
+  const after={...visibleUser,users:1};
+  await step(250,after);await step(3500,after);
+  assert.equal(q.replyHelp,true);
+  assert.equal(q.confirmReply(view({...after,busy:true})),false);
+  assert.equal(q.confirmReply(view(after)),true);
+  await step(3600,after);await step(3800,after);
+  assert.deepEqual(calls,["First","Second"]);
+  assert.equal(q.verified,null);
+});
+
+test("a new chat with unreadable messages offers review on its new route and stays paused",async()=>{
+  const q=new Queue({settle:0,ackTimeout:500});
+  q.add("First","/"); q.add("Second","/"); q.start("/");
+  const sent=[];
+  const send=async text=>{sent.push(text);return {clicked:true};};
+  await q.tick(view({...opaque,route:"/"}),send,0);
+  await q.tick(view(opaque),send,100);
+  await q.tick(view(opaque),send,600);
+  assert.equal(q.uncertain,true);
+  assert.equal(q.reviewSend(true,view({...opaque,route:"/c/unrelated"})),false);
+  assert.equal(q.reviewSend(true,view(opaque)),true);
+  assert.equal(q.route,route);assert.equal(q.running,false);
+  assert.deepEqual(q.items,["Second"]);assert.deepEqual(sent,["First"]);
+});
+
+test("confirming a delayed visible user message lets the next prompt proceed exactly once",async()=>{
+  const {q,step,calls}=setup();
+  await step(0,opaque);q.useIndicator("auto",route);
+  await step(10,opaque);await step(120,opaque);await step(720,opaque);
+  const late={...opaque,users:1,userId:"new",lastUser:"First"};
+  assert.equal(q.reviewSend(true,view(late)),true);
+  await step(800,late);await step(920,late);
+  assert.deepEqual(calls,["First","Second"]);
+});
+
+test("manual confirmation can release a prompt when the new assistant turn has no readable text",async()=>{
+  const {q,step,calls}=setup();
+  q.replyTimeout=10000;
+  const blank={...answer,reply:"",editor:opaque.editor,empty:true};
+  await step(0,{editor:opaque.editor});await step(150,{editor:opaque.editor});
+  await step(250,blank);await step(3600,blank);
+  assert.equal(q.confirmReply(view(blank)),true);
+  await step(3800,blank);await step(4000,blank);
+  assert.deepEqual(calls,["First","Second"]);
+});

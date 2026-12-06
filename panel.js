@@ -1,5 +1,5 @@
 /* MIT — Message Queue for ChatGPT */
-globalThis.MessageQueue.createPanel = function createPanel(queue, route, editor, picker) {
+globalThis.MessageQueue.createPanel = function createPanel(queue, route, editor, picker, snapshot) {
   "use strict";
   const host = document.createElement("div");
   host.id = "message-queue-extension";
@@ -81,7 +81,10 @@ globalThis.MessageQueue.createPanel = function createPanel(queue, route, editor,
       #panel.picking footer { margin:0; border:0; padding:0 }
       #fallback { margin-top:10px; font-size:12px; color:var(--muted) }
       #fallback .actions { gap:8px; display:grid; grid-template-columns:1fr 1fr }
-      #sendOnce { background:var(--soft); color:var(--ink) }
+      #review { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px }
+      #review button { flex:1 }
+      #replyDone { margin-top:10px }
+      #notSent, #sendOnce { background:var(--soft); color:var(--ink) }
       #pause { background:var(--tint); color:var(--accent) }
       @media(max-width:320px) { .actions span { display:none } .actions { justify-content:flex-end } footer { flex-wrap:wrap } }
     </style>
@@ -113,6 +116,11 @@ globalThis.MessageQueue.createPanel = function createPanel(queue, route, editor,
           <button id="runQueue" class="primary">Run queue</button>
         </div>
       </div>
+      <div id="review" hidden>
+        <button id="notSent" title="Keep the first prompt and pause. Nothing will be sent.">Not sent</button>
+        <button id="confirmSent" class="primary">Sent &amp; reply finished</button>
+      </div>
+      <button id="replyDone" class="primary" hidden>Reply finished</button>
       <button id="choose" hidden>Choose message box</button>
     </section>`;
 
@@ -216,7 +224,7 @@ globalThis.MessageQueue.createPanel = function createPanel(queue, route, editor,
     const path = route();
     if (picker.active && (!queue.running || path !== queue.route || queue.status !== picker.missing)) picker.cancel();
     const list = JSON.stringify([queue.items, queue.phase === "ack", queue.uncertain]);
-    const state = JSON.stringify([list, path, queue.route, queue.running, queue.status, queue.phase, !!queue.offer, picker.active, picker.hint]);
+    const state = JSON.stringify([list, path, queue.route, queue.running, queue.status, queue.phase, !!queue.offer, !!queue.review, queue.replyHelp, picker.active, picker.hint]);
     if (state === lastState) return;
     lastState = state;
     if (list !== lastList) {
@@ -232,15 +240,18 @@ globalThis.MessageQueue.createPanel = function createPanel(queue, route, editor,
     $("count").textContent = "Up next · " + count;
     host.classList.toggle("picking", picker.active);
     $("panel").classList.toggle("picking", picker.active);
+    $("review").hidden = !queue.review || path !== (queue.review.destination || queue.route);
+    $("replyDone").hidden = !queue.replyHelp || path !== queue.route || !queue.running;
     $("fallback").hidden = !queue.offer || !queue.running || path !== queue.route;
     $("choose").hidden = !queue.running || queue.status !== picker.missing || path !== queue.route;
     $("choose").textContent = picker.active ? "Cancel selection" : "Choose message box";
-    $("status").textContent = picker.active ? picker.hint : !path && !count ? "Open a conversation or the ChatGPT home page."
+    $("status").textContent = queue.review && $("review").hidden ? "Return to the chat where you sent the prompt."
+      : picker.active ? picker.hint : !path && !count ? "Open a conversation or the ChatGPT home page."
       : count && path !== queue.route && queue.phase !== "ack" && !queue.uncertain
         ? "Return to the original chat to continue." : queue.status;
     $("status").classList.toggle("running", queue.running);
-    $("start").hidden = queue.running;
-    $("start").disabled = queue.uncertain || queue.phase === "ack" || !count || path !== queue.route;
+    $("start").hidden = queue.running || !!queue.review;
+    $("start").disabled = queue.uncertain || queue.phase === "ack" || (!count && queue.phase !== "reply") || path !== queue.route;
     $("pause").hidden = !queue.running;
     $("clear").disabled = queue.phase === "ack";
     updateAdd();
@@ -284,6 +295,14 @@ globalThis.MessageQueue.createPanel = function createPanel(queue, route, editor,
   }
   $("sendOnce").onclick = () => useIndicator("once");
   $("runQueue").onclick = () => useIndicator("auto");
+  function decide(event, action) {
+    if (!event.isTrusted || event.detail>1) return;
+    action(snapshot());
+    render();
+  }
+  $("notSent").onclick = event => decide(event, state => queue.reviewSend(false,state));
+  $("confirmSent").onclick = event => decide(event, state => queue.reviewSend(true,state));
+  $("replyDone").onclick = event => decide(event, state => queue.confirmReply(state));
   $("choose").onclick = () => {
     if (picker.active) picker.cancel();
     else picker.start();

@@ -17,7 +17,7 @@
   const editableSelector = 'textarea, [contenteditable]:not([contenteditable="false" i])';
   const excluded = turnSelector + ', [data-testid^="conversation-turn-"], [hidden], [inert], [aria-hidden="true"], [role="dialog"], [aria-modal="true"], [role="search"], [role="searchbox"], nav, [role="navigation"], [aria-label="Search" i], [type="search"]';
   const sendSelector = 'button[data-testid="send-button"], button[data-testid="composer-send-button"], button[aria-label="Send prompt" i], button[aria-label="Send message" i], button[aria-label="Send" i]';
-  const stopSelector = 'button[data-testid="stop-button"], button[aria-label="Stop generating"], button[aria-label="Stop streaming"], button[aria-label="Stop response"]';
+  const stopSelector = 'button[data-testid="stop-button"], button[aria-label="Stop generating"], button[aria-label="Stop streaming"], button[aria-label="Stop response" i], button[aria-label="Stop generating response" i], button[data-testid="composer-stop-button"], button#composer-submit-button[aria-label="Stop" i], button[data-testid="stop-generating-button"], button[aria-label="Stop streaming response" i], button[aria-label="Stop responding" i], button[title="Stop generating" i]';
   const voiceSelector = '[data-testid="voice-mode-button"], [data-testid="voice-button"], [data-testid="dictation-button"]';
   // The same control can switch from Voice to Send to Stop. Its ID only locates the editor.
   const nearbyControl = sendSelector + ', ' + stopSelector + ', ' + voiceSelector + ', button#composer-submit-button';
@@ -56,7 +56,24 @@
     if (picker.active) return null;
     if (chosen) {
       // If the selected editor disappears, do not silently switch to the other candidate.
-      if (chosen.path === route()) return eligible(chosen.el) ? chosen.el : null;
+      if (chosen.path === route()) {
+        // A framework may remount the selected field immediately after Send. Only accept
+        // a new equivalent field in the same slot, never an existing sibling editor.
+        const {el, parent, siblings} = chosen;
+        if (receipt && !el.isConnected && parent?.isConnected) {
+          const replacements = [...parent.children].filter(node =>
+            !siblings.has(node) && node.matches(editableSelector) && eligible(node) &&
+            node.tagName===el.tagName && node.previousElementSibling===chosen.previous &&
+            node.nextElementSibling===chosen.next && (chosen.previous || chosen.next || el.id || el.dataset.testid) &&
+            ["id","role","name","aria-label","aria-labelledby","data-testid","placeholder"].every(
+              attr => node.getAttribute(attr)===el.getAttribute(attr)));
+          if (replacements.length===1) {
+            chosen.el=replacements[0];
+            chosen.siblings=new Set(parent.children);
+          }
+        }
+        return eligible(chosen.el) ? chosen.el : null;
+      }
       chosen = null;
     }
     const hosts = [...document.querySelectorAll(editableSelector)].filter(eligible);
@@ -139,6 +156,68 @@
     return [];
   }
 
+  let receipt = null;
+  // Some chat layouts have no author attributes. Compare only newly rendered, exact
+  // matches outside inputs and menus. An old occurrence of a repeated prompt cannot count.
+  function watchSend(el, text) {
+    receipt?.disconnect();
+    const roots = [...new Set([el.getRootNode(), document])];
+    const target = norm(text);
+    const excludedRegion = 'aside, [role=complementary], [role=status], [role=alert], [role=alertdialog], [role=tooltip], [data-sonner-toast], [aria-live=assertive], nav, [role=navigation], [role=dialog], [hidden], [aria-hidden=true], [inert], form, [contenteditable], [role=menu], #message-queue-extension';
+    const skip = excludedRegion + ', textarea, input, button, a, script, style';
+    const feedback = '[data-testid="good-response-turn-action-button"], [data-testid="bad-response-turn-action-button"], button[aria-label="Good response" i], button[aria-label="Bad response" i]';
+    function matches() {
+      const found = new Set();
+      for (const root of transcriptRoots) {
+        const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        for (let part = walk.nextNode(); part; part = walk.nextNode()) {
+          if (part.parentElement?.matches("script,style")) continue;
+          const first = norm(part.data);
+          if (!first || !target.startsWith(first)) continue;
+          let node = part.parentElement;
+          if (!node || node.closest(skip) || node.closest('[data-message-author-role="assistant"], [data-turn="assistant"]')) continue;
+          for (let depth=0; node && depth<4 && node!==document.body; depth++,node=node.parentElement) {
+            const candidate = norm(node.textContent);
+            if (candidate.length > target.length + 8) break;
+            if (renderedTurn(node) && norm(value(node)) === target) {
+              found.add(node);
+              break;
+            }
+          }
+        }
+      }
+      return found;
+    }
+    const transcriptRoots = [...new Set(roots.map(root =>
+      root===el.getRootNode() && el.closest('main, [role="main"]') || root))];
+    const actions = () => transcriptRoots.flatMap(root =>
+      [...root.querySelectorAll(feedback)].filter(button => visible(button) && !button.closest(excludedRegion)));
+    const old = matches(), previousActions = new Set(actions());
+    let started=false, prompt=null, dirty=true;
+    const observer = new MutationObserver(changes => {
+      dirty=true;
+      if (!started && changes.some(change => change.type!=="characterData") && busy(el)) started=true;
+    });
+    for (const root of roots) observer.observe(root, {
+      childList:true, subtree:true, characterData:true, attributes:true,
+      attributeFilter:["aria-label","data-testid","data-is-streaming","data-streaming","hidden","aria-hidden"]
+    });
+    return {
+      disconnect() { observer.disconnect(); },
+      evidence() {
+        if (dirty && !prompt) {
+          dirty=false;
+          const current=matches();
+          if (current.size>old.size) prompt=[...current].filter(node => !old.has(node)).at(-1);
+        }
+        const replyActions=!!prompt?.isConnected && actions().some(button =>
+          !previousActions.has(button) && button.getRootNode()===prompt.getRootNode() &&
+          !!(prompt.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING));
+        return {sawStart:started, newPrompt:!!prompt, replyActions};
+      }
+    };
+  }
+
   function snapshot() {
     const el = editor();
     const turns = readTurns(el);
@@ -154,8 +233,10 @@
     else if (isComposing()) composerStatus = "Waiting for you to finish typing.";
     else if (draft) composerStatus = "Send or clear your draft in ChatGPT to continue.";
     return {
-      editor: el, empty: !!el && !draft, route: route(), ready: !composerStatus, composerStatus, busy: busy(el), blocked: blocked(el),
+      editor: el && (chosen || el), empty: !!el && !draft, route: route(), ready: !composerStatus, composerStatus, busy: busy(el), blocked: blocked(el),
       users: users.length, assistants: assistants.length,
+      userId: user?.dataset.messageId || users.at(-1)?.wrapper.dataset.testid || "",
+      ...(receipt && (q.phase==="ack" || q.phase==="reply") ? receipt.evidence() : {}),
       lastUser: value(user?.querySelector(".whitespace-pre-wrap") || user),
       reply: value(assistant?.body),
       replyId: assistant?.body.dataset.messageId || assistant?.wrapper.dataset.testid || "",
@@ -164,10 +245,11 @@
     };
   }
   const draftText=text=>text.replace(/\r\n?/g,"\n").replace(/\u00a0/g," ");
-  async function submit(text,allowed,before,useSignal){
+  async function submit(text,allowed,before,useSignal,verified){
     const el=editor(),s=snapshot();
-    const unchanged=x=>x.route===before.route&&x.users===before.users&&x.assistants===before.assistants&&x.replyId===before.replyId&&x.reply===before.reply&&x.lastUser===before.lastUser;
-    const confirmedIdle = useSignal && before.editor === el && s.empty && s.users === 0 && s.assistants === 0;
+    const unchanged=x=>x.route===before.route&&x.users===before.users&&x.userId===before.userId&&x.assistants===before.assistants&&x.replyId===before.replyId&&x.reply===before.reply&&x.lastUser===before.lastUser;
+    const confirmedIdle = before.editor === s.editor && s.empty &&
+      ((useSignal && s.users === 0 && s.assistants === 0) || (verified && s.users>0 && before.hasReply===s.hasReply));
     if(!allowed()||!el||!s.ready||s.busy||s.blocked||s.error||(!canSubmit(s) && !confirmedIdle)||!unchanged(s))
       return {clicked:false,reason:"Page changed. Review it before restarting."};
     render();
@@ -193,21 +275,14 @@
         return {clicked:false,reason:"Composer changed before Send. Review and clear any draft before restarting."};
       const button=sendButton(el);
       if(enabled(button)){
+        if (useSignal) receipt=watchSend(el,text);
         button.click();
-        // Detect short replies that start and finish between the normal half-second checks.
-        if (useSignal) {
-          const until = performance.now() + 500;
-          do {
-            if (busy(el) && !norm(composerText(el))) return {clicked:true, sawStart:true};
-            await new Promise(resolve => setTimeout(resolve, 40));
-          } while (performance.now() < until && allowed() && el.isConnected);
-        }
         return {clicked:true};
       }
     }while(performance.now()<deadline);
     return {clicked:false,reason:"Send did not become available. Review and clear any draft before restarting."};
   }
-  const {render,isComposing}=globalThis.MessageQueue.createPanel(q,route,editor,picker);
+  const {render,isComposing}=globalThis.MessageQueue.createPanel(q,route,editor,picker,snapshot);
   document.addEventListener("click", event => {
     if (!picker.active || !event.isTrusted || !q.running || q.route !== route()) return;
     if (event.target === document.getElementById("message-queue-extension")) return;
@@ -218,7 +293,8 @@
           el.parentElement?.querySelector('button[type="submit"]'))) {
       picker.hint = "That isn’t an editable chat box. Click where you usually type a prompt.";
     } else {
-      chosen = {el, path: route()};
+      chosen = {el, path: route(), parent:el.parentNode, siblings:new Set(el.parentNode.children),
+        previous:el.previousElementSibling, next:el.nextElementSibling};
       picker.cancel();
       q.stable = null;
       q.status = "Message box connected. Checking the chat…";
@@ -242,13 +318,17 @@
   let ticking=false;
   setInterval(async()=>{
     if(ticking)return;
+    if(receipt && q.phase==="idle"){receipt.disconnect();receipt=null;}
     if (chosen && (chosen.path !== route() || (!q.items.length && q.phase === "idle"))) chosen = null;
     if (picker.active && (!q.running || q.route !== route())) picker.cancel();
     if(!q.running && q.phase==="idle"){render();return;}
     ticking=true;
     try{await q.tick(snapshot(),submit);}
     catch(_){q.halt("Could not read ChatGPT's interface. Review the chat before restarting.",q.phase==="ack");}
-    finally{ticking=false;render();}
+    finally{
+      if(receipt && q.phase==="idle"){receipt.disconnect();receipt=null;}
+      ticking=false;render();
+    }
   },500);
   render();
 })();
