@@ -1,0 +1,99 @@
+/* MIT — Message Queue for ChatGPT */
+(function(root){
+  "use strict";
+  const norm = x => String(x || "").replace(/\s+/g," ").trim();
+  const signature = s => JSON.stringify([s.route,s.users,s.assistants,s.replyId,s.reply,s.lastUser]);
+  class Queue {
+    constructor({settle=4000,ackTimeout=20000,replyTimeout=3600000}={}){
+      Object.assign(this,{settle,ackTimeout,replyTimeout,items:[],route:null,running:false,
+        phase:"idle",uncertain:false,status:"Add a message, then press Start.",stable:null,flight:null,locked:false});
+    }
+    add(text,route){
+      if(!norm(text)) return false;
+      if(!route){this.status="Open an existing conversation first.";return false;}
+      if(!this.items.length && this.phase==="idle") this.route=route;
+      if(this.route!==route){this.status="Return to the original conversation.";return false;}
+      this.items.push(String(text).trim());
+      if(!this.running && !this.uncertain && this.phase==="idle") this.status="Ready. Press Start.";
+      return true;
+    }
+    remove(i){
+      if(i<0 || i>=this.items.length || (i===0 && this.phase==="ack")) return false;
+      this.items.splice(i,1);
+      if(i===0) this.uncertain=false;
+      if(!this.items.length && this.phase==="idle"){
+        this.running=false;this.route=null;this.status="Queue is empty.";
+      }else if(!this.running && !this.uncertain && this.phase==="idle") this.status="Paused. Press Start.";
+      return true;
+    }
+    clear(){
+      if(this.phase==="ack") return false;
+      this.items=[];this.uncertain=false;this.running=false;this.stable=null;
+      if(this.phase==="idle") this.route=null;
+      this.status="Pending messages cleared.";return true;
+    }
+    start(route){
+      if(this.uncertain){this.status="Check the first message, then remove it before restarting.";return false;}
+      if(!route || route!==this.route){this.status="Return to the original conversation.";return false;}
+      if(!this.items.length && this.phase==="idle") return false;
+      this.running=true;this.stable=null;this.status="Waiting for a safe moment to send.";return true;
+    }
+    pause(){this.running=false;this.stable=null;this.status="Paused. An already-sent message may still finish.";}
+    halt(status,uncertain=false){
+      Object.assign(this,{running:false,phase:"idle",flight:null,stable:null,uncertain,status});
+    }
+    settled(s,now){
+      const key=signature(s);
+      if(!this.stable || this.stable.key!==key) this.stable={key,since:now};
+      return now-this.stable.since>=this.settle;
+    }
+    async tick(s,send,now=Date.now()){
+      if(this.locked || (!this.running && this.phase==="idle")) return;
+      if(s.route!==this.route){
+        this.halt(this.phase==="ack"?"Conversation changed. Verify the first message before removing it.":"Conversation changed. Queue paused; return to the original chat.",this.phase==="ack");return;
+      }
+      if(this.phase==="ack"){
+        const f=this.flight;
+        if(s.users===f.users+1 && norm(s.lastUser)===norm(f.text)){
+          this.items.shift();this.phase="reply";f.accepted=now;f.expected=s.users;this.stable=null;
+          this.status="Message sent. Waiting for its reply.";
+        }else if(s.users!==f.users || s.error || now-f.sent>=this.ackTimeout){
+          this.halt("Send not confirmed. Check the chat and remove the first item before restarting. No automatic retry.",true);
+        }
+        return;
+      }
+      if(this.phase==="reply"){
+        const f=this.flight;
+        if(s.users!==f.expected || s.error || now-f.accepted>=this.replyTimeout){
+          this.halt("Reply not verified. Review the conversation before restarting.");return;
+        }
+        const newReply=s.assistants>f.assistants || (s.replyId && s.replyId!==f.replyId);
+        if(!newReply || !s.hasReply || !norm(s.reply) || s.busy || s.blocked || !s.ready){
+          this.stable=null;this.status=this.running?"Waiting for the reply to finish...":"Paused; monitoring the last reply.";return;
+        }
+        if(!this.settled(s,now)) return;
+        this.phase="idle";this.flight=null;this.stable=null;
+        if(!this.items.length){this.running=false;this.route=null;this.status="All queued messages sent.";}
+        else this.status=this.running?"Reply finished. Preparing the next message.":"Paused. Press Start.";
+        return;
+      }
+      if(!this.running || !this.items.length) return;
+      if(s.error){this.halt("ChatGPT shows an error. Resolve it before restarting.");return;}
+      if(!s.ready || s.busy || s.blocked || !s.hasReply || !norm(s.reply) || s.users<1){
+        this.stable=null;this.status=s.busy?"Waiting for ChatGPT to finish...":"Waiting for a finished reply and empty composer.";return;
+      }
+      if(!this.settled(s,now)) return;
+      this.stable=null;
+      this.flight={text:this.items[0],users:s.users,assistants:s.assistants,replyId:s.replyId,sent:now};
+      this.phase="ack";this.locked=true;this.status="Submitting one message...";
+      try{
+        const result=await send(this.flight.text,()=>this.running && this.route===s.route,s);
+        if(!result || !result.clicked) this.halt(result?.reason || "Send was not attempted. Check the composer.");
+        else this.status="Waiting for send confirmation...";
+      }catch(_){this.halt("Send outcome uncertain. Verify the first item before removing it.",true);}
+      finally{this.locked=false;}
+    }
+  }
+  if(typeof module!=="undefined" && module.exports) module.exports={Queue,norm};
+  else root.MessageQueue={Queue,norm};
+})(globalThis);
