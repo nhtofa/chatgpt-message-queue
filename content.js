@@ -12,8 +12,18 @@
     return /(?:^|\/)c\/[\w-]+$/.test(path)?path:null;
   };
   const composerSelector='[data-testid="composer"], [data-testid="composer-wrapper"]';
-  const editor=()=>find(document,'#prompt-textarea[contenteditable="true"], textarea#prompt-textarea, [data-testid="prompt-textarea"][contenteditable="true"], textarea[data-testid="prompt-textarea"]')
-    || find(document,'[data-testid="composer"] .ProseMirror[contenteditable="true"]');
+  const editableSelector = 'textarea, [contenteditable="true"], [contenteditable="plaintext-only"], [contenteditable=""]';
+  function editor() {
+    const named = find(document, ':is(#prompt-textarea, [data-testid="prompt-textarea"]):is(' + editableSelector + ')');
+    if (named) return named;
+    const scoped = find(document, ':is(' + composerSelector + ', #prompt-textarea) :is(' + editableSelector + ')');
+    if (scoped) return scoped;
+    // A rich editor in another form (for example a title or a note) is not a chat composer.
+    const candidates = [...document.querySelectorAll('form .ProseMirror[contenteditable]')].filter(el =>
+      el.isContentEditable && visible(el) &&
+      el.closest('form').querySelector(sendSelector + ',' + stopSelector + ', #composer-submit-button, [data-testid="voice-mode-button"]'));
+    return candidates.length === 1 ? candidates[0] : null;
+  }
   const value=el=>!el?"":("value" in el?el.value:el.innerText||el.textContent||"");
   function composerText(el){
     if(!el || el instanceof HTMLTextAreaElement) return value(el);
@@ -28,21 +38,54 @@
   const stopSelector='button[data-testid="stop-button"], button[aria-label="Stop generating"], button[aria-label="Stop streaming"], button[aria-label="Stop response"]';
   const busy=()=>!!find(document,stopSelector+', [data-is-streaming="true"], [data-streaming="true"]');
   const blocked=el=>!!find(document,'[role="dialog"], [aria-modal="true"]') || !!(el && (el.querySelector('img, [contenteditable="false"]') || find(scope(el),'[data-testid="attachment-preview"], [data-testid="file-preview"], [data-testid="remove-file-button"], button[aria-label^="Remove attachment"], button[aria-label^="Remove file"]')));
-  function snapshot(){
-    const el=editor();
-    const draft=!!norm(composerText(el));
-    const turns=[...(document.querySelector("main")||document).querySelectorAll('[data-message-author-role="user"], [data-message-author-role="assistant"]')].filter(t=>!t.parentElement?.closest("[data-message-author-role]") && visible(t));
-    const users=turns.filter(t=>t.dataset.messageAuthorRole==="user");
-    const assistants=turns.filter(t=>t.dataset.messageAuthorRole==="assistant");
-    const u=users.at(-1),a=assistants.at(-1);
-    const article=a?.closest('article, [data-testid^="conversation-turn-"]')||a;
-    const last=turns.at(-1);
-    const lastTurn=last?.closest('article, [data-testid^="conversation-turn-"]')||last;
-    return {route:route(),ready:enabled(el)&&!draft&&!isComposing(),busy:busy(),blocked:blocked(el),
-      composerStatus:isComposing()?"Waiting for you to finish typing.":draft?"Send or clear your draft in ChatGPT to continue.":"Waiting for the ChatGPT composer.",
-      users:users.length,assistants:assistants.length,lastUser:value(u?.querySelector(".whitespace-pre-wrap")||u),
-      reply:value(a),replyId:a?.dataset.messageId||article?.dataset.testid||"",
-      hasReply:!!a&&last===a,error:!!lastTurn&&!!find(lastTurn,'[data-testid="retry-button"], [data-testid="error-message"]')};
+  const turnSelector = '[data-message-author-role="user"], [data-message-author-role="assistant"], [data-turn="user"], [data-turn="assistant"]';
+  function renderedTurn(node) {
+    if (node.closest('[hidden], [aria-hidden="true"], [inert]')) return false;
+    if (visible(node)) return true;
+    // display:contents removes the wrapper's own box. Its text can still be on screen.
+    if (getComputedStyle(node).display !== "contents") return false;
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    return range.getClientRects().length > 0 && getComputedStyle(node).visibility === "visible";
+  }
+
+  function readTurns() {
+    const main = document.querySelector("main") || document;
+    const turns = [];
+    for (const node of main.querySelectorAll(turnSelector)) {
+      if (node.parentElement?.closest(turnSelector) || !renderedTurn(node)) continue;
+      const role = node.dataset.turn || node.dataset.messageAuthorRole;
+      const inner = node.querySelector('[data-message-author-role="' + role + '"]');
+      const body = inner || node;
+      const wrapper = node.closest('article, [data-testid^="conversation-turn-"]') || node;
+      turns.push({ role, body, wrapper });
+    }
+    return turns;
+  }
+
+  function snapshot() {
+    const el = editor();
+    const turns = readTurns();
+    const users = turns.filter(turn => turn.role === "user");
+    const assistants = turns.filter(turn => turn.role === "assistant");
+    const user = users.at(-1)?.body;
+    const assistant = assistants.at(-1);
+    const last = turns.at(-1);
+    const draft = !!norm(composerText(el));
+    let composerStatus = "";
+    if (!el) composerStatus = "ChatGPT’s message box was not found. Open the chat and check that the box is visible.";
+    else if (!enabled(el)) composerStatus = "Waiting for ChatGPT to enable its message box.";
+    else if (isComposing()) composerStatus = "Waiting for you to finish typing.";
+    else if (draft) composerStatus = "Send or clear your draft in ChatGPT to continue.";
+    return {
+      route: route(), ready: !composerStatus, composerStatus, busy: busy(), blocked: blocked(el),
+      users: users.length, assistants: assistants.length,
+      lastUser: value(user?.querySelector(".whitespace-pre-wrap") || user),
+      reply: value(assistant?.body),
+      replyId: assistant?.body.dataset.messageId || assistant?.wrapper.dataset.testid || "",
+      hasReply: !!assistant && last === assistant,
+      error: !!last && !!find(last.wrapper, '[data-testid="retry-button"], [data-testid="error-message"]')
+    };
   }
   const draftText=text=>text.replace(/\r\n?/g,"\n").replace(/\u00a0/g," ");
   async function submit(text,allowed,before){

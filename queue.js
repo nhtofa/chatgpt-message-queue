@@ -4,7 +4,13 @@
   const norm = x => String(x || "").replace(/\s+/g," ").trim();
   const signature = s => JSON.stringify([s.route,s.users,s.assistants,s.replyId,s.reply,s.lastUser]);
   const newChat = s => s.route === "/" && s.users === 0 && s.assistants === 0;
-  const canSubmit = s => newChat(s) || (s.users > 0 && s.hasReply && !!norm(s.reply));
+  const canSubmit = s => newChat(s) || (s.assistants > 0 && s.hasReply && !!norm(s.reply));
+  function replyBlocker(s) {
+    if (canSubmit(s)) return "";
+    if (s.users === 0 && s.assistants === 0) return "Conversation history not detected. Scroll to the latest reply.";
+    if (!s.hasReply) return "Waiting for a reply to the last message…";
+    return "Waiting for the latest reply to show content…";
+  }
   function composerBlocker(s) {
     if (s.blocked) return "Close the dialog or remove attachments to continue.";
     if (!s.ready) return s.composerStatus || "Waiting for an empty composer.";
@@ -107,7 +113,7 @@
       if(!this.running || !this.items.length) return;
       if(s.error){this.halt("ChatGPT shows an error. Resolve it before restarting.");return;}
       const waiting = s.busy ? "Waiting for ChatGPT to finish…"
-        : composerBlocker(s) || (!canSubmit(s) ? "Waiting for the latest reply to finish…" : "");
+        : composerBlocker(s) || replyBlocker(s);
       if(waiting){
         this.stable=null;this.status=waiting;return;
       }

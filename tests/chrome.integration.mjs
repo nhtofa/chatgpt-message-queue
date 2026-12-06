@@ -355,3 +355,22 @@ test("clicking the native composer releases queue focus", async () => {
   assert.equal(await page('document.querySelector("textarea").value'), "x");
   assert.equal(await draft(), "Queue draft");
 });
+
+for (const layout of ["contents", "compact"]) {
+  test("detects a completed reply and composer in the " + layout + " layout", async () => {
+    await openChat("/c/" + layout);
+    await add("First");
+    await add("Second");
+    await click("#start");
+    await waitForCount(1);
+    assert.deepEqual(await sent(), ["First"]);
+    await page("fixture.finish()");
+    await waitForCount(2);
+    assert.deepEqual(await sent(), ["First", "Second"]);
+    if (layout === "compact") {
+      assert.equal(await page("document.querySelector('.ProseMirror').textContent"), "Unrelated editor");
+    }
+    await page("fixture.finish()");
+    await until(async () => (await status()).includes("All queued messages sent"), "Missing final confirmation");
+  });
+}

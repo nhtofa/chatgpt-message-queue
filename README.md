@@ -77,6 +77,8 @@ Runs only on `https://chatgpt.com/*` using the visible page and native Send butt
 | --- | --- |
 | ChatGPT is generating | Waits. |
 | Existing draft, detected attachment or open dialog | Waits and shows what is blocking it. |
+| Conversation history not detected | Scroll to the latest reply so the page can load it. |
+| ChatGPT’s message box was not found | Open the conversation and check that its message box is visible. |
 | Another conversation opens | Pauses and retains the original queue. |
 | Unconfirmed send | Pauses for manual review; never automatically retries. |
 | Reply cannot be verified | Pauses for review. |
@@ -100,7 +102,7 @@ node --test
 node --check content.js
 ```
 
-The unit tests cover sending in order, reply detection, pausing, navigation, uncertain sends and blocked states. The Chrome integration tests use the DevTools Protocol and a local composer fixture. They exercise keyboard capture, paste, Bengali text composition, cursor position during sends, and queue controls. With Node.js 22 or newer and Chrome for Testing installed, run:
+The unit tests cover sending in order, reply detection, pausing, navigation, uncertain sends and blocked states. The Chrome integration tests use the DevTools Protocol and a local composer fixture. They exercise keyboard capture, paste, Bengali text composition, cursor position during sends, queue controls, messages wrapped in `display: contents`, and rich-text editors without a fixed ID. With Node.js 22 or newer and Chrome for Testing installed, run:
 
 ```bash
 CHROME_BIN=/path/to/chrome node --test tests/chrome.integration.mjs

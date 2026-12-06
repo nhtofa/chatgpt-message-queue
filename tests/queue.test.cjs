@@ -136,3 +136,20 @@ test("clearing a draft dismisses the blocker while the conversation settles", as
   await step(50);
   assert.doesNotMatch(q.status, /draft/i);
 });
+
+test("a visible completed reply can start the queue when older prompts are unloaded", async () => {
+  const { calls, step } = setup();
+  const latestOnly = { users: 0, lastUser: "" };
+  await step(0, latestOnly);
+  await step(120, latestOnly);
+  assert.deepEqual(calls, ["First"]);
+});
+
+test("an unrecognized existing chat explains missing history and never sends", async () => {
+  const { q, calls, step } = setup();
+  const missing = { users: 0, assistants: 0, hasReply: false, reply: "", lastUser: "" };
+  await step(0, missing);
+  await step(200, missing);
+  assert.deepEqual(calls, []);
+  assert.match(q.status, /conversation history/i);
+});
